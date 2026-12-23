@@ -1,0 +1,26 @@
+name: Problem
+description: Something does not work or looks wrong
+labels: [bug]
+body:
+  - type: textarea
+    attributes:
+      label: What happened?
+      description: What you did, what you expected and what you saw. Everyone can read this, so hide anything private in a screenshot.
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: Where were you reading?
+      description: The application, website or game, and whether it was text, an image or a video.
+  - type: input
+    attributes:
+      label: Version of Tangerpop
+      description: It is in Settings → General → About Tangerpop.
+    validations:
+      required: true
+  - type: dropdown
+    attributes:
+      label: Windows
+      options: [Windows 11, Windows 10]
+    validations:
+      required: true

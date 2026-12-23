@@ -1,0 +1,120 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/logo-dark.svg">
+    <img src="docs/images/logo-light.svg" alt="Tangerpop" width="360">
+  </picture>
+</p>
+
+<p align="center">
+  <strong>Point at a Chinese word anywhere on your screen and see what it means.</strong><br>
+  A free tool for Mandarin learners, for Windows.
+</p>
+
+<p align="center">
+  <a href="https://github.com/EdgarConD/tangerpop/releases">Download</a> ·
+  <a href="PRIVACY.md">Privacy</a> ·
+  <a href="CONTRIBUTING.md">Contribute</a> ·
+  <a href="README.es.md">Español</a>
+</p>
+
+Tangerpop reads the word under your cursor in web pages, documents, images, paused videos and games, and shows its
+pinyin and meaning next to it. Everything runs on your computer.
+
+> **This is a beta.** It works, but few people have tried it yet. If something fails, please
+> [tell us](https://github.com/EdgarConD/tangerpop/issues/new/choose).
+
+<p align="center"><img src="docs/images/popup.png" alt="The pop-up of 女朋友, with its pinyin, its meaning, example sentences and the meaning of each character" width="440"></p>
+
+## Features
+
+- **Works in any application.** If a program does not share its text, Tangerpop reads it from the screen.
+- **Finds whole words.** It divides the sentence by how common each word is, and you can correct the choice.
+- **Marks Chinese on the screen**, also inside images. Hold `Ctrl` and drag to select it.
+- **More than a definition:** HSK 3.0 level, frequency, example sentences, stroke order and pronunciation.
+- **Remembers your words** with the sentence where you found them. Save them in decks and send them to Anki.
+- **Your way:** simplified or traditional, fonts, colors by tone or level, themes and shortcuts.
+- **Private.** No accounts and no tracking. It only uses the internet to download the dictionaries you choose.
+
+<p align="center">
+  <img src="docs/images/words.png" alt="My words, with the level, the number of lookups and the sentence of each word" width="49%">
+  <img src="docs/images/settings.png" alt="The appearance settings, with a preview of the pop-up" width="49%">
+</p>
+
+## Install
+
+You need Windows 11, or Windows 10 version 2004 or later, 64-bit.
+
+1. Download `Tangerpop-<version>-setup.exe` from [Releases](https://github.com/EdgarConD/tangerpop/releases) and
+   open it. It takes about 100 MB to download, includes everything it needs and does not ask for administrator rights.
+2. The installer is not digitally signed yet, so Windows may show a warning. If you downloaded it from this page,
+   choose **More info → Run anyway**.
+3. Follow the welcome guide, point at a Chinese word and press `Ctrl + Shift + D`.
+
+To hear the words you need a Chinese voice, which you can add in the Windows language settings.
+
+## Shortcuts
+
+| Shortcut | Action |
+|---|---|
+| `Ctrl + Shift + D` | Look up the word under the cursor, or close the pop-up |
+| `Ctrl + Shift + O` | Choose text in an image |
+| `Ctrl + Shift + A` | Hear the last word |
+| `Ctrl + Shift + S` | Settings |
+| `Ctrl + Shift + Q` | Exit |
+
+You can change them in **Settings → Shortcuts**. Closing a window does not exit Tangerpop: it stays next to the clock,
+where you can also pause it.
+
+## Using it
+
+**The pop-up.** At the top right you can hear the word, see examples and save it with the star. `⋯` opens the characters,
+the stroke order, and **Adjust**, to choose another word of the same text. `Ctrl + Shift + D` on an English word
+finds Chinese words with that meaning.
+
+**Without shortcuts.** In **Settings → Lookup**, turn on **Look up when the cursor stops**. **Game mode** hides the marks
+and the automatic lookups while an application fills the screen, and you can exclude applications.
+
+**Anki.** In **My words**, choose the words and press **Send to Anki**. With the
+[AnkiConnect](https://ankiweb.net/shared/info/2055492159) add-on they are added without asking. Without Anki on your
+computer, **Save file** creates an `.apkg` for another computer or a phone. Your own decks arrive as subdecks.
+
+## Languages
+
+The interface is in English, Spanish, Vietnamese, Thai and Korean. The definitions are in English, from CC-CEDICT, and
+you can download others:
+
+| Language | Dictionary | Words | Download | On disk |
+|---|---|---|---|---|
+| German | HanDeDict | 161,371 | 11 MB | 21 MB |
+| French | CFDICT | 56,296 | 4 MB | 6 MB |
+| Indonesian | CC-CIDICT | 125,683 | 10 MB | 16 MB |
+| Vietnamese | CVDICT, mostly translated with AI | 122,597 | 4 MB | 20 MB |
+
+There is no free and current dictionary in Spanish, Thai or Korean that we know of. If you know one,
+[tell us](https://github.com/EdgarConD/tangerpop/issues/new/choose).
+
+## Limits
+
+- Text recognition can fail with handwriting, very small text, decorative fonts or busy backgrounds. The pop-up says when
+  the reading is doubtful.
+- In images, the mark over a word can be slightly off.
+- Words are divided by frequency, not by the sense of the sentence, so ambiguous ones such as `乒乓球拍卖完了` can
+  be divided wrongly.
+- Games in exclusive full screen and video protected with DRM can be captured as a black screen.
+
+## Build it
+
+You need the [.NET 10 SDK](https://dotnet.microsoft.com/download). Then run `dotnet run --project ChineseView.csproj`.
+[`CONTRIBUTING.md`](CONTRIBUTING.md) explains the tests, the translations and the installer. The code keeps the original
+name of the project, ChineseView.
+
+## Support
+
+Tangerpop is free. If it helps you, you can [support it on Ko-fi](https://ko-fi.com/edgarcond), report a problem or tell
+a friend who is learning Chinese.
+
+## License
+
+Copyright (C) 2026 EdgarConD. The code is under the [GPL-3.0](LICENSE), with no warranty. The dictionaries, data, models
+and libraries keep their own licenses, which are in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md). Thank you to
+CC-CEDICT, Tatoeba, wordfreq, Make Me a Hanzi, PaddleOCR and everyone else listed there.

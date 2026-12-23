@@ -1,0 +1,21 @@
+# Build
+bin/
+obj/
+publish/
+
+# Visual Studio and user files
+.vs/
+.vscode/
+*.user
+*.suo
+*.log
+
+# Local cache of the .NET SDK
+.dotnet-cli/
+
+# Python
+__pycache__/
+
+# System
+Thumbs.db
+desktop.ini

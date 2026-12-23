@@ -1,0 +1,51 @@
+[
+  {
+    "code": "de",
+    "language": "Deutsch",
+    "name": "HanDeDict",
+    "license": "CC BY-SA 3.0",
+    "url": "https://raw.githubusercontent.com/gugray/HanDeDict/e241959f6c33c26ff309bc4e26d207a626c0b801/handedict.u8",
+    "sha256": "3EC564DA35C054E771E768769CA4F167473C3DB2F7422766AA259E83A0E2F4E8",
+    "entries": 161371,
+    "downloadBytes": 11158975,
+    "sourceBytes": 61812737,
+    "diskBytes": 21225472,
+    "examplesMark": "Bsp.:"
+  },
+  {
+    "code": "fr",
+    "language": "Français",
+    "name": "CFDICT",
+    "license": "CC BY-SA 3.0",
+    "url": "https://chine.in/assets/cfdict/cfdict.u8",
+    "sha256": "124D87F0FC2AED305E42EC3794584FA62BF00DF9ED0AAC45B950ABA518795E75",
+    "entries": 56296,
+    "downloadBytes": 3522011,
+    "sourceBytes": 3522011,
+    "diskBytes": 6119424
+  },
+  {
+    "code": "id",
+    "language": "Bahasa Indonesia",
+    "name": "CC-CIDICT",
+    "license": "CC BY-SA 4.0",
+    "url": "https://cidict.org/download/u8",
+    "entries": 125683,
+    "downloadBytes": 10068562,
+    "sourceBytes": 10068562,
+    "diskBytes": 16011264
+  },
+  {
+    "code": "vi",
+    "language": "Tiếng Việt",
+    "name": "CVDICT",
+    "license": "CC BY-SA 4.0",
+    "url": "https://raw.githubusercontent.com/ph0ngp/CVDICT/c379d909e308343a247e51619f7839a2060a271c/CVDICT.u8",
+    "sha256": "4DDE4B204193EFA9C192D7F7DAEAB1BB579C8CCD7C41ED90D1B6CAEE22BA0948",
+    "entries": 122597,
+    "downloadBytes": 3918221,
+    "sourceBytes": 10803314,
+    "diskBytes": 19984384,
+    "machineTranslated": true
+  }
+]
