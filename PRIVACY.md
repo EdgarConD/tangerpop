@@ -15,8 +15,9 @@ your computer.
 
 ## What it keeps
 
-Everything is in `%LocalAppData%\ChineseView`, on your computer. If you got Tangerpop from the Microsoft Store, Windows keeps
-new files in a private folder of the application instead:
+Everything is in `%LocalAppData%\ChineseView`, on your computer. If you only use the copy from the Microsoft Store, Windows
+keeps that folder in a private place of the application instead. If you already had the copy from GitHub, both share the
+usual folder:
 
 | File | Contents |
 |---|---|
@@ -30,7 +31,8 @@ The history is on from the start. You can pause it or delete it in the `⋯` men
 encrypted, so anyone with access to your Windows account can open them.
 
 When you uninstall the copy from GitHub, it asks whether to delete this folder too. Uninstalling the copy from the Microsoft
-Store deletes its private folder **without asking**, so send the words that you want to keep to Anki first.
+Store deletes its private folder **without asking**, so send the words that you want to keep to Anki first. It does not delete
+the usual folder.
 
 ## When it uses the internet
 
