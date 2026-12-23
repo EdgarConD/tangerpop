@@ -24,13 +24,15 @@ public sealed class ScreenLineRecognizer
     public int LinesRead { get; private set; }
 
     /// <summary>Reads packed 24-bit BGR pixels. The engine can be another one each time.</summary>
+    /// <param name="pixels">It can be longer than the image.</param>
     /// <param name="focus">Where the lines are wanted first, in pixels of the image.</param>
     /// <param name="lineRead">Receives each line as soon as it is read, from several threads.</param>
     public OcrRecognitionResult Read(
         PaddleOcrAll engine, byte[] pixels, int width, int height, int stride, CancellationToken cancellation,
         OcrPoint? focus = null, Action<OcrTextRegion>? lineRead = null)
     {
-        var boxes = engine.Detector.Detect(pixels, width, height, stride, ImagePixelFormat.Bgr24).Boxes.ToArray();
+        var boxes = engine.Detector.Detect(
+            pixels.AsSpan(0, stride * height), width, height, stride, ImagePixelFormat.Bgr24).Boxes.ToArray();
         if (_knownLines.Count > MaximumRememberedLines) _knownLines.Clear();
         var regions = new OcrTextRegion?[boxes.Length];
         var read = 0;

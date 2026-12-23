@@ -350,6 +350,7 @@
   "error.startup.read": "อ่านสถานะการเริ่มพร้อมกับ Windows ไม่ได้: {0}",
   "error.startup.enable": "เปิดการเริ่มพร้อมกับ Windows ไม่ได้: {0}",
   "error.startup.disable": "ปิดการเริ่มพร้อมกับ Windows ไม่ได้: {0}",
+  "error.startup.blocked": "การเริ่มพร้อมกับ Windows ถูกปิดไว้ในการตั้งค่าของ Windows เปิดได้ที่ แอป → การเริ่มต้น",
   "error.startup.path": "ระบุตำแหน่งไฟล์โปรแกรมของ {app} ไม่ได้",
   "error.startup.denied": "Windows ไม่อนุญาตให้เปิดการตั้งค่าการเริ่มต้นของผู้ใช้",
   "error.speech.text": "ไม่มีข้อความให้ออกเสียง",

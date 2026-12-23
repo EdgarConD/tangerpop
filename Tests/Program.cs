@@ -135,6 +135,9 @@ internal static class FunctionalTests
             }
             finally { if (File.Exists(settingsPath)) File.Delete(settingsPath); }
 
+            Check(AppPackage.FamilyName is null && AppPackage.SharedTempPath == Path.GetTempPath(), "Without a package, the usual folders are used");
+            Check(new StartupService().GetStatus().Success, "Starting with Windows can be read");
+
             TestOcrGeometry();
             TestCharacterBounds();
             LiveTextTests.TestChanges(Check);
@@ -1518,14 +1521,14 @@ internal static class FunctionalTests
             graphics.DrawString("女朋友 研究生命的起源", font, System.Drawing.Brushes.Black, 20, 45);
         }
         using var recognizer = new PaddleOcrRecognitionService();
-        recognizer.PrepareAsync(1920, default).GetAwaiter().GetResult();
+        recognizer.PrepareAsync(default).GetAwaiter().GetResult();
         Check(recognizer.IsLoaded && recognizer.IsAvailable, "The model can be loaded before the first reading");
         var result = recognizer.RecognizeAsync(bitmap).GetAwaiter().GetResult();
         Check(result.HasText && result.Text.Contains("女朋友"), "Local OCR recognizes the synthetic image");
         var positions = result.Regions[0].CharacterBoundaries;
         Check(positions is not null && positions.Zip(positions.Skip(1)).All(pair => pair.First < pair.Second),
             "The engine says where each character is");
-        var again = recognizer.RecognizeScreenAsync(bitmap, 1920, default).GetAwaiter().GetResult();
+        var again = recognizer.RecognizeScreenAsync(bitmap, default).GetAwaiter().GetResult();
         Check(again.Text.Contains("女朋友"), "Reading by lines finds the same text");
         using (var rows = new System.Drawing.Bitmap(900, 1000))
         {
@@ -1538,7 +1541,7 @@ internal static class FunctionalTests
             }
 
             var order = new System.Collections.Concurrent.ConcurrentQueue<OcrTextRegion>();
-            var complete = recognizer.RecognizeScreenAsync(rows, 1920, default, new OcrPoint(100, 780), order.Enqueue).GetAwaiter().GetResult();
+            var complete = recognizer.RecognizeScreenAsync(rows, default, new OcrPoint(100, 780), order.Enqueue).GetAwaiter().GetResult();
             Check(order.Count == complete.Regions.Count && complete.Regions.Count >= 10, "Every line is announced when it is read");
             Check(order.Take(3).All(line => Math.Abs(line.Bounds.Y + line.Bounds.Height / 2 - 780) < 250),
                 "The lines next to the cursor are read first");
@@ -1560,7 +1563,7 @@ internal static class FunctionalTests
             Check(!brief.IsLoaded && brief.RecognizeAsync(bitmap).GetAwaiter().GetResult().HasText && brief.IsLoaded, "The model loads with the first reading");
             Thread.Sleep(1500);
             Check(!brief.IsLoaded, "The model leaves the memory when it is not used");
-            Check(brief.RecognizeScreenAsync(bitmap, 1920, default).GetAwaiter().GetResult().Text.Contains("女朋友") && brief.IsLoaded, "And it comes back by itself");
+            Check(brief.RecognizeScreenAsync(bitmap, default).GetAwaiter().GetResult().Text.Contains("女朋友") && brief.IsLoaded, "And it comes back by itself");
         }
 
         var vertical = recognizer.RecognizeAsync(column).GetAwaiter().GetResult();

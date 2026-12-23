@@ -114,7 +114,7 @@ public sealed class LiveTextReader : IDisposable
                         lastChange = now;
                     }
 
-                    if (lastChange - previousChange >= CalmTime) Prepare(bounds.Width, cancellation);
+                    if (lastChange - previousChange >= CalmTime && page.Changes.HasNewContent) Prepare(cancellation);
                     page.DropChangedLines();
                     reading?.AddLines();
                     reading ??= StartReading(page, bounds, now, cancellation);
@@ -149,9 +149,9 @@ public sealed class LiveTextReader : IDisposable
     }
 
     /// <summary>The screen has to be still before reading it, and the model can be loaded meanwhile.</summary>
-    private void Prepare(int screenSize, CancellationToken cancellation) =>
+    private void Prepare(CancellationToken cancellation) =>
         // If it fails, so will the reading, which knows what to do.
-        _ = _engine.PrepareAsync(screenSize, cancellation).ContinueWith(
+        _ = _engine.PrepareAsync(cancellation).ContinueWith(
             task => _ = task.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
 
     /// <summary>Waits for the next look, unless a reading has something new or someone uses the computer before.</summary>
@@ -232,7 +232,7 @@ public sealed class LiveTextReader : IDisposable
             PixelsRead += (long)area.Width * area.Height;
             var cursor = _getCursor();
             return new Reading(page, area, page.Changes.CopyCovered(), lineRead => ReadAsync(
-                image, _frame.Width, new OcrPoint(cursor.X - screen.X - area.X, cursor.Y - screen.Y - area.Y), lineRead, cancellation));
+                image, new OcrPoint(cursor.X - screen.X - area.X, cursor.Y - screen.Y - area.Y), lineRead, cancellation));
         }
 
         return null;
@@ -260,12 +260,12 @@ public sealed class LiveTextReader : IDisposable
     }
 
     private async Task<OcrRecognitionResult> ReadAsync(
-        Bitmap image, int screenSize, OcrPoint focus, Action<OcrTextRegion> lineRead, CancellationToken cancellation)
+        Bitmap image, OcrPoint focus, Action<OcrTextRegion> lineRead, CancellationToken cancellation)
     {
         using (image)
         {
             return await _engine
-                .RecognizeScreenAsync(image, screenSize, cancellation, focus, lineRead)
+                .RecognizeScreenAsync(image, cancellation, focus, lineRead)
                 .ConfigureAwait(false);
         }
     }

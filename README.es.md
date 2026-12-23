@@ -129,7 +129,7 @@ aplicación de abajo.
 La pantalla se compara varias veces por segundo en bloques de 32 × 32 píxeles, y cada vez menos cuanto
 más tiempo lleva quieta: a los cinco minutos, cada tres segundos, salvo que uses el ratón o el teclado. Cuando unos
 bloques cambian, sus marcas desaparecen; cuando vuelven a estar quietos, el OCR lee solo esa
-zona. Tras medio minuto sin leer nada, el modelo de OCR sale de la memoria.
+zona. El modelo de OCR sale de la memoria a los pocos segundos y vuelve cuando hace falta.
 Lo demás se conserva, y una animación en otra parte no lo afecta. Las marcas no salen en
 las capturas de pantalla, y las ventanas de Tangerpop no se leen a sí mismas.
 
@@ -234,7 +234,7 @@ Para añadir otro diccionario en formato CEDICT basta una entrada en `Data/dicti
 
 `installer/build.ps1` crea `publish/Tangerpop-<versión>-setup.exe`, de unos 100 MB. Incluye .NET, así que no hay que
 instalar nada antes, y se instala solo para el usuario, sin permisos de administrador. La versión es la de
-`ChineseView.csproj`. Al desinstalar pregunta si se borran también las palabras guardadas y la configuración.
+`ChineseView.csproj`. Con `-Store` crea el paquete de la Microsoft Store. Al desinstalar pregunta si se borran también las palabras guardadas y la configuración.
 
 ## Comprobaciones funcionales
 

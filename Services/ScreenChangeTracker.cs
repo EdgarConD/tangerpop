@@ -11,6 +11,9 @@ public sealed class ScreenChangeTracker
 {
     public const int TileSize = 32;
     private const int BytesPerPixel = 4;
+    // What changes again this soon after being read was not worth reading.
+    private const int ShortTime = 2000;
+    private const int MaximumRestlessness = 3;
     private readonly int _width;
     private readonly int _height;
     private readonly int _columns;
@@ -19,6 +22,9 @@ public sealed class ScreenChangeTracker
     private readonly long[] _changedAt;
     private readonly bool[] _read;
     private readonly bool[] _covered;
+    // How many times in a row a tile was read in vain. Once can be a page that is still
+    // loading; from the second it is a blinking cursor, a clock or an animation.
+    private readonly byte[] _restlessness;
     private bool _hasFrame;
 
     public ScreenChangeTracker(int width, int height)
@@ -33,7 +39,11 @@ public sealed class ScreenChangeTracker
         _changedAt = new long[_columns * _rows];
         _read = new bool[_columns * _rows];
         _covered = new bool[_columns * _rows];
+        _restlessness = new byte[_columns * _rows];
     }
+
+    /// <summary>Whether the last frame has changes in parts that usually stay still.</summary>
+    public bool HasNewContent { get; private set; }
 
     /// <summary>Compares a 32-bit frame with the previous one.</summary>
     /// <param name="covered">
@@ -46,6 +56,7 @@ public sealed class ScreenChangeTracker
         Array.Clear(_covered);
         foreach (var area in covered) ForEachTile(area, tile => _covered[tile] = true);
         var anyChange = false;
+        HasNewContent = false;
         for (var row = 0; row < _rows; row++)
         {
             var top = row * TileSize;
@@ -56,6 +67,10 @@ public sealed class ScreenChangeTracker
             {
                 var tile = row * _columns + column;
                 if (_covered[tile] || !CopyTileIfChanged(frame, stride, column, top, bottom) && _hasFrame) continue;
+                var stillTime = now - _changedAt[tile];
+                if (stillTime >= ShortTime) _restlessness[tile] = 0;
+                else if (_read[tile] && _restlessness[tile] < MaximumRestlessness) _restlessness[tile]++;
+                HasNewContent |= _restlessness[tile] <= 1;
                 _changedAt[tile] = now;
                 _read[tile] = false;
                 anyChange = true;
@@ -69,13 +84,14 @@ public sealed class ScreenChangeTracker
     /// <summary>
     /// Returns the areas that changed and have been still for <paramref name="delay"/>,
     /// and counts them as read. Tiles of a single color cannot hold text and are skipped.
+    /// Those that keep changing have to be still for longer, twice as much each time.
     /// </summary>
     public IReadOnlyList<CaptureBounds> TakeSettled(long now, long delay)
     {
         var pending = new bool[_read.Length];
         for (var tile = 0; tile < _read.Length; tile++)
         {
-            if (_read[tile] || _covered[tile] || now - _changedAt[tile] < delay) continue;
+            if (_read[tile] || _covered[tile] || now - _changedAt[tile] < delay << Math.Max(0, _restlessness[tile] - 1)) continue;
             _read[tile] = true;
             pending[tile] = !IsSingleColor(tile);
         }

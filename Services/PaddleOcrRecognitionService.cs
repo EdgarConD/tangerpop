@@ -8,32 +8,40 @@ namespace ChineseView.Services;
 
 /// <summary>
 /// Local PP-OCRv6 small implementation in managed code. The model is loaded to read
-/// and released after a while without reading: it takes some 250 MB, and loading it
-/// again only a few hundredths of a second. Readings are serialized.
+/// and released soon after: it takes some 300 MB, and loading it again only a few
+/// hundredths of a second. Readings are serialized.
 /// </summary>
 public sealed class PaddleOcrRecognitionService : IOcrRecognitionService
 {
-    // Larger images are reduced to the detector size and smaller ones stay as they
-    // are, so two sizes are enough. Each one has its own work buffers.
-    private static readonly int[] DetectionSizes = [1920, 2560];
+    // Larger images are reduced to this size and smaller ones stay as they are, so one
+    // engine is enough for all. Each engine has work buffers of some 200 MB.
+    private const int DetectionSize = 2560;
+    // The lines are read by two workers.
+    private const int MaximumSessions = 2;
     private static readonly PaddleOcrRunOptions RunOptions = new() { ReturnCtcAlignment = true };
     private readonly SemaphoreSlim _runLock = new(1, 1);
     private readonly object _stateLock = new();
-    private readonly Dictionary<int, PaddleOcrAll> _engines = [];
     private readonly ScreenLineRecognizer _screenRecognizer = new();
-    private readonly TimeSpan _idleTime;
-    private readonly Timer _idleTimer;
+    private readonly TimeSpan _loadedTime;
+    private readonly Timer _releaseTimer;
 
     private PaddleOcrModelSet? _models;
+    private PaddleOcrAll? _engine;
+    // Kept between readings, because each capture of a monitor takes several megabytes.
+    private byte[] _pixels = [];
     private string? _unavailabilityReason;
     private bool _isWarm;
+    private bool _willRelease;
     private bool _disposed;
 
-    /// <param name="idleTime">How long the model stays in memory after a reading.</param>
-    public PaddleOcrRecognitionService(TimeSpan? idleTime = null)
+    /// <param name="loadedTime">
+    /// How long the model stays in memory. It counts from the first reading, not from the last:
+    /// small readings that never end would keep the buffers of a large one.
+    /// </param>
+    public PaddleOcrRecognitionService(TimeSpan? loadedTime = null)
     {
-        _idleTime = idleTime ?? TimeSpan.FromSeconds(30);
-        _idleTimer = new Timer(_ => ReleaseModel());
+        _loadedTime = loadedTime ?? TimeSpan.FromSeconds(3);
+        _releaseTimer = new Timer(_ => ReleaseModel());
     }
 
     public bool IsLoaded
@@ -76,22 +84,21 @@ public sealed class PaddleOcrRecognitionService : IOcrRecognitionService
         CancellationToken cancellationToken = default,
         int? maximumDetectionSize = 960) => RunAsync(
         image,
-        () => RecognizeCore(image, image.Width, image.Height, maximumDetectionSize, cancellationToken),
+        () => RecognizeCore(image, image.Width, image.Height, cancellationToken),
         cancellationToken);
 
     /// <summary>Reads part of the screen, without reading again the lines it already knows.</summary>
     public Task<OcrRecognitionResult> RecognizeScreenAsync(
         System.Drawing.Bitmap image,
-        int screenSize,
         CancellationToken cancellationToken,
         OcrPoint? focus = null,
         Action<OcrTextRegion>? lineRead = null) => RunAsync(
         image,
-        () => RecognizeScreenCore(image, screenSize, focus, lineRead, cancellationToken),
+        () => RecognizeScreenCore(image, focus, lineRead, cancellationToken),
         cancellationToken);
 
     /// <summary>Loads the model for a reading that will probably come, so that it does not have to wait.</summary>
-    public async Task PrepareAsync(int screenSize, CancellationToken cancellationToken)
+    public async Task PrepareAsync(CancellationToken cancellationToken)
     {
         if (!IsAvailable || (_isWarm && IsLoaded)) return;
         await _runLock.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -99,7 +106,7 @@ public sealed class PaddleOcrRecognitionService : IOcrRecognitionService
         {
             await Task.Run(() =>
             {
-                var engine = EnsureEngine(screenSize);
+                var engine = EnsureEngine();
                 if (!_isWarm) ScreenLineRecognizer.WarmUp(engine);
                 _isWarm = true;
             }, cancellationToken).ConfigureAwait(false);
@@ -158,20 +165,35 @@ public sealed class PaddleOcrRecognitionService : IOcrRecognitionService
 
     private void FinishRun()
     {
+        ScheduleRelease();
+        _runLock.Release();
+    }
+
+    private void ScheduleRelease()
+    {
         lock (_stateLock)
         {
-            if (!_disposed) _idleTimer.Change(_idleTime, Timeout.InfiniteTimeSpan);
+            if (_disposed || _willRelease) return;
+            _willRelease = true;
+            _releaseTimer.Change(_loadedTime, Timeout.InfiniteTimeSpan);
         }
-
-        _runLock.Release();
     }
 
     private void ReleaseModel()
     {
-        // A reading that is running, or about to, starts the wait again when it ends.
+        lock (_stateLock)
+        {
+            _willRelease = false;
+        }
+
         try
         {
-            if (!_runLock.Wait(0)) return;
+            if (!_runLock.Wait(0))
+            {
+                // It is reading now.
+                ScheduleRelease();
+                return;
+            }
         }
         catch (ObjectDisposedException)
         {
@@ -180,7 +202,7 @@ public sealed class PaddleOcrRecognitionService : IOcrRecognitionService
 
         try
         {
-            DisposeEngines();
+            DisposeEngine();
         }
         finally
         {
@@ -188,30 +210,32 @@ public sealed class PaddleOcrRecognitionService : IOcrRecognitionService
         }
 
         // Nothing else asks for this much memory, so it would not be returned for long.
+        // Part of the model is only free after its finalizers, which the first pass finds.
+        GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+        GC.WaitForPendingFinalizers();
         GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
     }
 
-    private void DisposeEngines()
+    private void DisposeEngine()
     {
         lock (_stateLock)
         {
-            foreach (var engine in _engines.Values) engine.Dispose();
-            _engines.Clear();
+            _engine?.Dispose();
+            _engine = null;
             _models?.Dispose();
             _models = null;
+            _pixels = [];
         }
     }
 
     private OcrRecognitionResult RecognizeScreenCore(
         System.Drawing.Bitmap image,
-        int screenSize,
         OcrPoint? focus,
         Action<OcrTextRegion>? lineRead,
         CancellationToken cancellationToken)
     {
         if (cancellationToken.IsCancellationRequested) return OcrRecognitionResult.Canceled(image.Width, image.Height);
-        // One engine for the whole monitor, whatever the size of the part that changed.
-        var engine = EnsureEngine(screenSize);
+        var engine = EnsureEngine();
         var pixels = CopyBgrPixels(image, out var stride);
         return _screenRecognizer.Read(
             engine, pixels, image.Width, image.Height, stride, cancellationToken, focus, lineRead);
@@ -221,7 +245,6 @@ public sealed class PaddleOcrRecognitionService : IOcrRecognitionService
         System.Drawing.Bitmap image,
         int imageWidth,
         int imageHeight,
-        int? maximumDetectionSize,
         CancellationToken cancellationToken)
     {
         if (cancellationToken.IsCancellationRequested)
@@ -229,14 +252,14 @@ public sealed class PaddleOcrRecognitionService : IOcrRecognitionService
             return OcrRecognitionResult.Canceled(imageWidth, imageHeight);
         }
 
-        var engine = EnsureEngine(maximumDetectionSize);
+        var engine = EnsureEngine();
         if (cancellationToken.IsCancellationRequested)
         {
             return OcrRecognitionResult.Canceled(imageWidth, imageHeight);
         }
 
         var pixels = CopyBgrPixels(image, out var stride);
-        var result = engine.Run(pixels, imageWidth, imageHeight, stride, ImagePixelFormat.Bgr24, RunOptions);
+        var result = engine.Run(pixels.AsSpan(0, stride * imageHeight), imageWidth, imageHeight, stride, ImagePixelFormat.Bgr24, RunOptions);
         if (cancellationToken.IsCancellationRequested)
         {
             return OcrRecognitionResult.Canceled(imageWidth, imageHeight);
@@ -255,7 +278,8 @@ public sealed class PaddleOcrRecognitionService : IOcrRecognitionService
                 imageHeight);
     }
 
-    private static byte[] CopyBgrPixels(System.Drawing.Bitmap image, out int stride)
+    /// <summary>The result is valid until the next reading.</summary>
+    private byte[] CopyBgrPixels(System.Drawing.Bitmap image, out int stride)
     {
         var data = image.LockBits(
             new System.Drawing.Rectangle(0, 0, image.Width, image.Height),
@@ -264,13 +288,13 @@ public sealed class PaddleOcrRecognitionService : IOcrRecognitionService
         try
         {
             stride = Math.Abs(data.Stride);
-            var pixels = new byte[stride * image.Height];
+            if (_pixels.Length < stride * image.Height) _pixels = new byte[stride * image.Height];
             for (var row = 0; row < image.Height; row++)
             {
-                Marshal.Copy(data.Scan0 + row * data.Stride, pixels, row * stride, stride);
+                Marshal.Copy(data.Scan0 + row * data.Stride, _pixels, row * stride, stride);
             }
 
-            return pixels;
+            return _pixels;
         }
         finally
         {
@@ -278,17 +302,11 @@ public sealed class PaddleOcrRecognitionService : IOcrRecognitionService
         }
     }
 
-    private PaddleOcrAll EnsureEngine(int? maximumDetectionSize)
+    private PaddleOcrAll EnsureEngine()
     {
-        var requested = maximumDetectionSize ?? DetectionSizes[^1];
-        var size = DetectionSizes.FirstOrDefault(candidate => candidate >= requested, DetectionSizes[^1]);
-
         lock (_stateLock)
         {
-            if (_engines.TryGetValue(size, out var existing))
-            {
-                return existing;
-            }
+            if (_engine is not null) return _engine;
 
             if (_unavailabilityReason is not null)
             {
@@ -298,17 +316,16 @@ public sealed class PaddleOcrRecognitionService : IOcrRecognitionService
             try
             {
                 _models ??= PaddleOcrModelSet.Load(ChineseV6SmallModels.Default);
-                var engine = new PaddleOcrAll(_models, new PaddleOcrOptions
+                _engine = new PaddleOcrAll(_models, new PaddleOcrOptions
                 {
                     // Needed for vertical text: columns are turned sideways to be
                     // read, and this step puts the upside-down ones right.
                     UseDirectionClassification = true,
-                    Detector = new() { LimitSideLength = size, Backend = OcrBackend.Cpu },
-                    Classifier = new() { Backend = OcrBackend.Cpu },
-                    Recognizer = new() { Backend = OcrBackend.Cpu }
+                    Detector = new() { LimitSideLength = DetectionSize, MaxPooledSessions = 1, Backend = OcrBackend.Cpu },
+                    Classifier = new() { MaxPooledSessions = MaximumSessions, Backend = OcrBackend.Cpu },
+                    Recognizer = new() { MaxPooledSessions = MaximumSessions, Backend = OcrBackend.Cpu }
                 });
-                _engines.Add(size, engine);
-                return engine;
+                return _engine;
             }
             catch (Exception exception)
             {
@@ -381,7 +398,7 @@ public sealed class PaddleOcrRecognitionService : IOcrRecognitionService
             }
 
             _disposed = true;
-            _idleTimer.Dispose();
+            _releaseTimer.Dispose();
         }
 
         if (!_runLock.Wait(TimeSpan.FromSeconds(2)))
@@ -394,7 +411,7 @@ public sealed class PaddleOcrRecognitionService : IOcrRecognitionService
 
         try
         {
-            DisposeEngines();
+            DisposeEngine();
         }
         finally
         {

@@ -57,6 +57,9 @@ internal static class Program
         {
             ShutdownMode = ShutdownMode.OnExplicitShutdown
         };
+        // The windows are small and rarely change. Drawing them with the graphics card
+        // would take some 80 MB of its buffers all the time.
+        System.Windows.Media.RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;
 
         var mouseService = new MouseService();
         using var extractionWorker = new TextExtractionWorker(new TextExtractionService());

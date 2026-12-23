@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Text.RegularExpressions;
+using ChineseView.Platform;
 using Microsoft.Win32;
 
 namespace ChineseView.Vocabulary;
@@ -22,7 +23,7 @@ public sealed class AnkiSender(AnkiConnect connection, Func<string, bool>? tryOp
 
     public async Task<AnkiDelivery> SendAsync(string deck, IReadOnlyList<AnkiCard> cards)
     {
-        var path = Path.Combine(Path.GetTempPath(), $"{AppInfo.Name}-{Guid.NewGuid():N}.apkg");
+        var path = Path.Combine(AppPackage.SharedTempPath, $"{AppInfo.Name}-{Guid.NewGuid():N}.apkg");
         await Task.Run(() => AnkiPackage.Write(path, deck, cards)).ConfigureAwait(false);
         var imported = await connection.TryImportAsync(path).ConfigureAwait(false);
         // Anki reads the file later when it opens it by itself; Windows cleans this folder.

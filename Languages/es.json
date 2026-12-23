@@ -350,6 +350,7 @@
   "error.startup.read": "No se pudo consultar el inicio con Windows: {0}",
   "error.startup.enable": "No se pudo activar el inicio con Windows: {0}",
   "error.startup.disable": "No se pudo desactivar el inicio con Windows: {0}",
+  "error.startup.blocked": "El inicio con Windows está desactivado en la configuración de Windows. Actívalo en Aplicaciones → Inicio.",
   "error.startup.path": "No se pudo determinar la ruta del ejecutable de {app}.",
   "error.startup.denied": "Windows no permitió abrir la configuración de inicio del usuario.",
   "error.speech.text": "No hay texto para pronunciar.",

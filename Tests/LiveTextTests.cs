@@ -65,6 +65,28 @@ internal static class LiveTextTests
         check(changes.TakeSettled(1300, 600).Count == 0, "A part that has just changed waits");
         check(changes.TakeSettled(1700, 600).Count == 2, "Changed parts are read once they settle");
 
+        // A clock changes every second, next to a page that changes once.
+        var blinking = new ScreenChangeTracker(Width, Height);
+        var blink = new byte[Stride * Height];
+        var readings = 0;
+        for (var time = 0; time < 20_000; time += 10)
+        {
+            if (time % 1000 == 0) blink.AsSpan(100 * Stride + 400, 8).Fill((byte)(time / 1000 % 2 * 255));
+            if (time == 12_000) blink.AsSpan(200 * Stride + 1600, 400).Fill(90);
+            if (time % 250 != 0) continue;
+            blinking.Update(blink, Stride, [], time);
+            var settled = blinking.TakeSettled(time, 400);
+            readings += settled.Count(area => area.Y < 150);
+            if (time == 12_000) check(blinking.HasNewContent, "New content is noticed next to something that keeps changing");
+            if (time == 12_500) check(settled.Any(area => area.Y > 150), "And it is read without delay");
+        }
+
+        check(readings <= 2, $"What keeps changing is not read again and again ({readings} times)");
+        blinking.Update(blink, Stride, [], 40_000);
+        blink.AsSpan(100 * Stride + 400, 8).Fill(50);
+        blinking.Update(blink, Stride, [], 41_000);
+        check(blinking.HasNewContent && blinking.TakeSettled(41_400, 400).Count == 1, "Once it stops, it is read as the rest");
+
         // One of our own windows opens over the first line and then closes.
         var before = (byte[])frame.Clone();
         CaptureBounds popup = new(30, 30, 100, 60);

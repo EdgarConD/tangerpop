@@ -350,6 +350,7 @@
   "error.startup.read": "Start with Windows could not be read: {0}",
   "error.startup.enable": "Start with Windows could not be turned on: {0}",
   "error.startup.disable": "Start with Windows could not be turned off: {0}",
+  "error.startup.blocked": "Start with Windows is turned off in the Windows settings. Turn it on in Apps → Startup.",
   "error.startup.path": "The path of the {app} executable could not be determined.",
   "error.startup.denied": "Windows did not allow opening the user's startup settings.",
   "error.speech.text": "There is no text to pronounce.",

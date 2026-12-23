@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.IO;
+using ChineseView.Platform;
 using Microsoft.Win32;
+using Windows.ApplicationModel;
 
 namespace ChineseView.Services;
 
@@ -16,11 +18,18 @@ public sealed class StartupService
 {
     private const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string ValueName = "ChineseView";
+    /// <summary>The same as in the manifest of the package, where Windows ignores the registry.</summary>
+    private const string TaskId = "ChineseView";
 
     public StartupStatus GetStatus()
     {
         try
         {
+            if (AppPackage.FamilyName is not null)
+            {
+                return new StartupStatus(true, IsOn(ReadTask().State));
+            }
+
             using var key = Registry.CurrentUser.OpenSubKey(RunKeyPath, writable: false);
             var command = key?.GetValue(ValueName) as string;
             return new StartupStatus(true, !string.IsNullOrWhiteSpace(command));
@@ -38,6 +47,11 @@ public sealed class StartupService
     {
         try
         {
+            if (AppPackage.FamilyName is not null)
+            {
+                return SetTaskEnabled(isEnabled);
+            }
+
             if (isEnabled)
             {
                 var executablePath = ResolveExecutablePath();
@@ -73,6 +87,28 @@ public sealed class StartupService
                 UiText.Get(isEnabled ? "error.startup.enable" : "error.startup.disable", exception.Message));
         }
     }
+
+    private static StartupChangeResult SetTaskEnabled(bool isEnabled)
+    {
+        var task = ReadTask();
+        if (!isEnabled)
+        {
+            task.Disable();
+            return new StartupChangeResult(true);
+        }
+
+        // Windows does not let a program turn it on again after the person turns it off in its settings.
+        var state = Task.Run(async () => await task.RequestEnableAsync()).GetAwaiter().GetResult();
+        return IsOn(state)
+            ? new StartupChangeResult(true)
+            : new StartupChangeResult(false, UiText.Get("error.startup.blocked"));
+    }
+
+    private static StartupTask ReadTask() =>
+        Task.Run(async () => await StartupTask.GetAsync(TaskId)).GetAwaiter().GetResult();
+
+    private static bool IsOn(StartupTaskState state) =>
+        state is StartupTaskState.Enabled or StartupTaskState.EnabledByPolicy;
 
     private static string? ResolveExecutablePath()
     {

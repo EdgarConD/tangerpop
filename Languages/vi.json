@@ -350,6 +350,7 @@
   "error.startup.read": "Không đọc được trạng thái khởi động cùng Windows: {0}",
   "error.startup.enable": "Không thể bật khởi động cùng Windows: {0}",
   "error.startup.disable": "Không thể tắt khởi động cùng Windows: {0}",
+  "error.startup.blocked": "Khởi động cùng Windows đang bị tắt trong cài đặt Windows. Hãy bật trong Ứng dụng → Khởi động.",
   "error.startup.path": "Không xác định được đường dẫn tệp chạy của {app}.",
   "error.startup.denied": "Windows không cho phép mở cài đặt khởi động của người dùng.",
   "error.speech.text": "Không có văn bản để phát âm.",

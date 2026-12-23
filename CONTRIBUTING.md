@@ -78,6 +78,7 @@ have a license that lets everyone redistribute them. Add it, with its authors, t
 ## Build the installer
 
 `installer/build.ps1` creates `publish/Tangerpop-<version>-setup.exe`. The version is in `ChineseView.csproj`.
+With `-Store`, it creates the package of the Microsoft Store, `publish/Tangerpop-<version>.msix`.
 
 ## License
 

@@ -13,7 +13,7 @@
     <UseWindowsForms>true</UseWindowsForms>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
-    <Version>0.9.0</Version>
+    <Version>0.9.1</Version>
     <Product>Tangerpop</Product>
     <AssemblyTitle>Tangerpop</AssemblyTitle>
     <Company>EdgarConD</Company>
@@ -23,10 +23,10 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <NoWarn>$(NoWarn);WFO0003</NoWarn>
-    <!-- The Windows OCR is the only WinRT API used. Its C# projection is generated while building, so
+    <!-- The Windows OCR and the start of the Store package use WinRT. Their C# projection is generated while building, so
          Microsoft.Windows.SDK.NET.dll (25 MB, under the Windows SDK license) is not distributed. -->
     <IncludeWindowsSDKRefFrameworkReferences>false</IncludeWindowsSDKRefFrameworkReferences>
-    <CsWinRTIncludes>Windows.Foundation;Windows.Graphics.DirectX;Windows.Globalization.Language;Windows.Globalization.ILanguage;Windows.Graphics.Imaging;Windows.Media.Ocr;Windows.Storage.Streams;Windows.Storage.StorageStreamTransaction;Windows.Storage.IStorageStreamTransaction</CsWinRTIncludes>
+    <CsWinRTIncludes>Windows.Foundation;Windows.ApplicationModel.StartupTask;Windows.ApplicationModel.StartupTaskState;Windows.ApplicationModel.IStartupTask;Windows.Graphics.DirectX;Windows.Globalization.Language;Windows.Globalization.ILanguage;Windows.Graphics.Imaging;Windows.Media.Ocr;Windows.Storage.Streams;Windows.Storage.StorageStreamTransaction;Windows.Storage.IStorageStreamTransaction</CsWinRTIncludes>
     <CsWinRTExcludes>Windows;Windows.Foundation.Diagnostics;Windows.Storage.Streams.FileRandomAccessStream;Windows.Storage.Streams.IFileRandomAccessStream;Windows.Storage.Streams.RandomAccessStreamReference;Windows.Storage.Streams.IRandomAccessStreamReference</CsWinRTExcludes>
   </PropertyGroup>
 

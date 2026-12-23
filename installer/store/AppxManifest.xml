@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- build.ps1 writes the version. The name and the publisher are the ones that the Microsoft Store gave to Tangerpop. -->
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+         xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+         xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+         xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+         IgnorableNamespaces="uap desktop rescap">
+  <Identity Name="EdgarConD.Tangerpop" Publisher="CN=1986E3D6-EABA-481F-B92D-0F76CAC6F89B" Version="1.0.0.0" ProcessorArchitecture="x64" />
+  <Properties>
+    <DisplayName>Tangerpop</DisplayName>
+    <PublisherDisplayName>EdgarConD</PublisherDisplayName>
+    <Logo>Images\StoreLogo.png</Logo>
+  </Properties>
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+  <Resources>
+    <Resource Language="en" />
+    <Resource Language="es" />
+    <Resource Language="vi" />
+    <Resource Language="th" />
+    <Resource Language="ko" />
+  </Resources>
+  <Applications>
+    <Application Id="Tangerpop" Executable="ChineseView.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements DisplayName="Tangerpop" Description="Tool for Mandarin learners" BackgroundColor="transparent"
+                          Square150x150Logo="Images\Square150x150Logo.png" Square44x44Logo="Images\Square44x44Logo.png" />
+      <Extensions>
+        <!-- The same TaskId as in StartupService.cs. -->
+        <desktop:Extension Category="windows.startupTask" Executable="ChineseView.exe" EntryPoint="Windows.FullTrustApplication">
+          <desktop:StartupTask TaskId="ChineseView" Enabled="false" DisplayName="Tangerpop" />
+        </desktop:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+</Package>

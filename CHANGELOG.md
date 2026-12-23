@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.1 (beta)
+
+- Use less memory and less processor while reading the screen.
+- Prepare the copy of the Microsoft Store.
+
 ## 0.9.0 (beta)
 
 The first public version. It is a beta: few people have tried it yet, so please
