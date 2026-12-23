@@ -15,7 +15,8 @@ your computer.
 
 ## What it keeps
 
-Everything is in `%LocalAppData%\ChineseView`, on your computer:
+Everything is in `%LocalAppData%\ChineseView`, on your computer. If you got Tangerpop from the Microsoft Store, Windows keeps
+new files in a private folder of the application instead:
 
 | File | Contents |
 |---|---|
@@ -28,7 +29,8 @@ If you choose **Start with Windows**, Tangerpop also writes its path in the list
 The history is on from the start. You can pause it or delete it in the `⋯` menu of **My words**. The files are not
 encrypted, so anyone with access to your Windows account can open them.
 
-When you uninstall Tangerpop, it asks whether to delete this folder too.
+When you uninstall the copy from GitHub, it asks whether to delete this folder too. Uninstalling the copy from the Microsoft
+Store deletes its private folder **without asking**, so send the words that you want to keep to Anki first.
 
 ## When it uses the internet
 
@@ -38,12 +40,12 @@ When you uninstall Tangerpop, it asks whether to delete this folder too.
 - **Send feedback** and **Support the project** open GitHub and Ko-fi in your browser. Tangerpop adds
   nothing to them, and their own privacy policies apply.
 
-It does not look for updates.
+It does not look for updates. The Microsoft Store updates its own copy.
 
 ## Anki
 
 When you send words to Anki, Tangerpop gives them to the Anki on your computer, through a temporary file and, if you have
-it, the AnkiConnect add-on at `127.0.0.1`. Without the add-on, that file stays in the temporary folder of Windows until it
+it, the AnkiConnect add-on at `127.0.0.1`. Without the add-on, that file stays in a temporary folder until it
 is cleaned, because Anki reads it later. Anki may then sync the words with your AnkiWeb account, if you use one.
 
 ## Changes
