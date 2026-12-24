@@ -27,6 +27,10 @@ https://github.com/user-attachments/assets/3ea63c82-d1cd-4c3c-862f-0a6e866831be
 
 <p align="center"><img src="docs/images/popup.png" alt="The pop-up of 女朋友, with its pinyin, its meaning, example sentences and the meaning of each character" width="440"></p>
 
+**[Watch the demo](https://www.youtube.com/watch?v=8ayfr53Fm74)** · **[YouTube channel](https://www.youtube.com/@EdgarConD-Dev)**
+
+
+
 ## Features
 
 - **Works in any application.** If a program does not share its text, Tangerpop reads it from the screen.
