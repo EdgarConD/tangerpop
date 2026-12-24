@@ -13,7 +13,7 @@ License texts are in [`licenses`](licenses), except the Arphic Public License, w
 | hsk30 | HSK 3.0 levels | CC BY 4.0 | Yes |
 | Tatoeba | Example sentences | CC BY 2.0 FR | Yes |
 | Make Me a Hanzi | Stroke order | Arphic Public License | Yes |
-| PP-OCRv6 small, PP-LCNet | Text recognition models | Apache-2.0 | Yes |
+| PP-OCRv6 small and tiny, PP-LCNet | Text recognition models | Apache-2.0 | Yes |
 | Sdcb.SimdPaddleOCR | Text recognition | Apache-2.0 | Yes |
 | SQLite, SQLitePCLRaw | Local database | Public domain, Apache-2.0 | Yes |
 | Microsoft.Data.Sqlite | Local database | MIT | Yes |
@@ -112,7 +112,7 @@ and converts them to a SQLite database on the user's computer. The entries keep 
 
 ### PaddleOCR models
 
-The PP-OCRv6 small detection and recognition models and the PP-LCNet text line orientation model.
+The PP-OCRv6 small and tiny detection and recognition models and the PP-LCNet text line orientation model.
 Copyright (c) PaddlePaddle Authors. All Rights Reserved.
 
 - Project: <https://github.com/PaddlePaddle/PaddleOCR>
@@ -120,7 +120,7 @@ Copyright (c) PaddlePaddle Authors. All Rights Reserved.
 
 ### Sdcb.SimdPaddleOCR
 
-The packages Sdcb.SimdPaddleOCR 3.0.0, ModelProvider, Models.ChineseV6Small and Models.TextLineOrientation 1.0.0,
+The packages Sdcb.SimdPaddleOCR 3.0.0, ModelProvider, Models.ChineseV6Small and Models.TextLineOrientation 1.0.0, and Models.ChineseV6Tiny 1.0.1,
 by sdcb. They include C# ports of parts of PaddleX and OpenCV, both under the Apache License 2.0.
 
 - Project: <https://github.com/sdcb/SimdPaddleOCR>

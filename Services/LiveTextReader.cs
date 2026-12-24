@@ -33,7 +33,7 @@ public sealed class LiveTextReader : IDisposable
     private readonly Dictionary<CaptureBounds, LiveTextPage> _pages = [];
     private readonly Queue<(LiveTextPage Page, CaptureBounds Area)> _areas = [];
     private Task? _loop;
-    private Bitmap? _frame;
+    private ScreenFrame? _frame;
     private volatile LiveText? _current;
     private bool _disposed;
 
@@ -178,25 +178,27 @@ public sealed class LiveTextReader : IDisposable
 
     private bool Capture(CaptureBounds bounds, LiveTextPage page, long now)
     {
-        if (_frame is null || _frame.Width != bounds.Width || _frame.Height != bounds.Height)
+        if (_frame is null || _frame.Image.Width != bounds.Width || _frame.Image.Height != bounds.Height)
         {
             _frame?.Dispose();
-            _frame = new Bitmap(bounds.Width, bounds.Height, PixelFormat.Format32bppRgb);
+            _frame = null;
+            _frame = new ScreenFrame(bounds.Width, bounds.Height);
         }
 
         CaptureCount++;
         var covered = OwnWindows.GetVisibleBounds(bounds);
-        using (var graphics = Graphics.FromImage(_frame))
+        _frame.Capture(bounds);
+        var image = _frame.Image;
+        using (var graphics = Graphics.FromImage(image))
         {
-            graphics.CopyFromScreen(bounds.X, bounds.Y, 0, 0, _frame.Size, CopyPixelOperation.SourceCopy);
             foreach (var taskbar in ScreenApplications.FindTaskbars(bounds))
                 graphics.FillRectangle(Brushes.Black, taskbar.X, taskbar.Y, taskbar.Width, taskbar.Height);
         }
 
         // One of our windows may have opened or closed during the capture.
         covered = [.. covered, .. OwnWindows.GetVisibleBounds(bounds)];
-        var data = _frame.LockBits(
-            new Rectangle(Point.Empty, _frame.Size), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
+        var data = image.LockBits(
+            new Rectangle(Point.Empty, image.Size), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
         try
         {
             unsafe
@@ -207,7 +209,7 @@ public sealed class LiveTextReader : IDisposable
         }
         finally
         {
-            _frame.UnlockBits(data);
+            image.UnlockBits(data);
         }
     }
 
@@ -226,7 +228,7 @@ public sealed class LiveTextReader : IDisposable
 
             if (IsExcluded(next.Area, screen)) continue;
             var area = page.IncludeWholeLines(next.Area);
-            var image = _frame!.Clone(
+            var image = _frame!.Image.Clone(
                 new Rectangle(area.X, area.Y, area.Width, area.Height), PixelFormat.Format24bppRgb);
             ReadingCount++;
             PixelsRead += (long)area.Width * area.Height;

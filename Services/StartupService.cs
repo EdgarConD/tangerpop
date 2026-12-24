@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using ChineseView.Platform;
@@ -20,6 +21,29 @@ public sealed class StartupService
     private const string ValueName = "ChineseView";
     /// <summary>The same as in the manifest of the package, where Windows ignores the registry.</summary>
     private const string TaskId = "ChineseView";
+
+    /// <summary>
+    /// The session of the user just started, so Windows opened the application, not the user. A shortcut
+    /// and the start of Windows run the same file, and in the package they cannot have different arguments.
+    /// </summary>
+    public static bool IsWindowsStarting()
+    {
+        using var current = Process.GetCurrentProcess();
+        var desktops = Process.GetProcessesByName("explorer");
+        try
+        {
+            return desktops.Where(desktop => desktop.SessionId == current.SessionId).Select(desktop => desktop.StartTime)
+                .DefaultIfEmpty(DateTime.MinValue).Min() > DateTime.Now.AddMinutes(-3);
+        }
+        catch (Exception exception) when (exception is Win32Exception or InvalidOperationException)
+        {
+            return false;
+        }
+        finally
+        {
+            foreach (var desktop in desktops) desktop.Dispose();
+        }
+    }
 
     public StartupStatus GetStatus()
     {

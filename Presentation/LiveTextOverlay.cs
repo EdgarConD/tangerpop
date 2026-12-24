@@ -3,6 +3,7 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
+using ChineseView.Language;
 using ChineseView.Models;
 using ChineseView.Platform;
 using ChineseView.Services;
@@ -70,6 +71,9 @@ public sealed class LiveTextOverlay : Window
         };
     }
 
+    /// <summary>The parts of a line to mark, by their place in the text.</summary>
+    public Func<string, IReadOnlyList<(int Start, int Length)>> FindMarks { get; init; } = WordMarks.FindChinese;
+
     /// <summary>The text and the place of a finished selection.</summary>
     public event Action<string, ScreenPoint>? TextSelected;
 
@@ -129,31 +133,19 @@ public sealed class LiveTextOverlay : Window
             }
         }
 
-        _surface.Show(
-            _model.Regions.SelectMany(FindChineseSpans).ToArray(),
-            _model.Regions.Select(region => region.ScreenPolygon).ToArray(),
-            _bounds);
+        RefreshMarks();
         _inputTimer.Start();
     }
 
-    private IEnumerable<IReadOnlyList<OcrPoint>> FindChineseSpans(OcrSelectionRegion region)
+    /// <summary>What to mark changed, but the screen did not.</summary>
+    public void RefreshMarks()
     {
-        var start = -1;
-        var position = 0;
-        foreach (var rune in region.Text.EnumerateRunes())
-        {
-            var isHan = ChineseDetector.IsHan(rune);
-            if (isHan && start < 0) start = position;
-            if (!isHan && start >= 0)
-            {
-                yield return _model!.GetTextSpanPolygon(region.RegionIndex, start, position - start);
-                start = -1;
-            }
-
-            position += rune.Utf16SequenceLength;
-        }
-
-        if (start >= 0) yield return _model!.GetTextSpanPolygon(region.RegionIndex, start, position - start);
+        if (_model is null) return;
+        _surface.Show(
+            _model.Regions.SelectMany(region => FindMarks(region.Text).Select(
+                mark => _model.GetTextSpanPolygon(region.RegionIndex, mark.Start, mark.Length))).ToArray(),
+            _model.Regions.Select(region => region.ScreenPolygon).ToArray(),
+            _bounds);
     }
 
     private void FollowKeys()
@@ -310,9 +302,10 @@ public sealed class LiveTextOverlay : Window
         {
             Brush WithAlpha(byte alpha) => Freeze(new SolidColorBrush(Color.FromArgb(alpha, accent.R, accent.G, accent.B)));
             _wordFill = WithAlpha(20);
-            _activeFill = WithAlpha(56);
-            _selectionFill = WithAlpha(110);
-            _underline = new Pen(WithAlpha(150), 1.5);
+            // With a contrast theme the line stands out, and what is filled stays easy to read.
+            _activeFill = WithAlpha(ContrastTheme.IsOn ? (byte)36 : (byte)56);
+            _selectionFill = WithAlpha(ContrastTheme.IsOn ? (byte)70 : (byte)110);
+            _underline = ContrastTheme.IsOn ? new Pen(WithAlpha(255), 2) : new Pen(WithAlpha(150), 1.5);
             _underline.Freeze();
             InvalidateVisual();
         }

@@ -1,3 +1,4 @@
+using ChineseView.Language;
 using ChineseView.Models;
 
 namespace ChineseView.Dictionary;
@@ -65,6 +66,15 @@ public sealed class InMemoryChineseDictionary : IChineseDictionary
             .Take(128)
             .ToArray();
     }
+
+    public IReadOnlyList<DictionaryEntry> FindByPinyin(string letters) => _allEntries
+        .Where(entry => PinyinQuery.Parse(entry.PinyinNumeric)?.Letters.StartsWith(letters, StringComparison.Ordinal) == true)
+        .ToArray();
+
+    public IReadOnlyList<DictionaryEntry> FindContaining(string characters) => _allEntries
+        .Where(entry => entry.Simplified.Contains(characters, StringComparison.Ordinal) ||
+                        entry.Traditional.Contains(characters, StringComparison.Ordinal))
+        .ToArray();
 
     public static InMemoryChineseDictionary CreateDefault()
     {

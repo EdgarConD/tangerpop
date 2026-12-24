@@ -97,7 +97,9 @@ public sealed class WordDifficultyService
                     continue;
                 }
 
+                // The HSK lists number the words that they teach in several levels: 会1, 会2.
                 var word = columns[wordIndex].Trim();
+                if (word.Length > 1 && !char.IsAscii(word[0])) word = word.TrimEnd('1', '2', '3');
                 if (word.Length == 0 ||
                     !int.TryParse(
                         columns[valueIndex],

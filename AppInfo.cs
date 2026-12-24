@@ -13,6 +13,9 @@ public static class AppInfo
 
     public const string DonationAddress = "https://ko-fi.com/edgarcond";
 
+    /// <summary>The page of Windows with the button to add voices.</summary>
+    public const string VoicesAddress = "ms-settings:speech";
+
     /// <summary>The licenses and authors of everything that comes with the program.</summary>
     public static readonly string NoticesPath = Path.Combine(AppContext.BaseDirectory, "THIRD_PARTY_NOTICES.md");
 

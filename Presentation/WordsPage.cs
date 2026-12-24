@@ -16,7 +16,7 @@ using Microsoft.Win32;
 namespace ChineseView.Presentation;
 
 /// <summary>The words that were looked up and those that were saved, and how to take them to Anki.</summary>
-public sealed class WordsWindow : Window
+public sealed class WordsPage : AppPage
 {
     private readonly WordHistory _history;
     private readonly AppSettings _settings;
@@ -37,11 +37,20 @@ public sealed class WordsWindow : Window
     private readonly TextBlock _count;
     private readonly TextBlock _empty;
     private readonly ListBox _list;
-    private readonly ComboBox _deck = new() { IsEditable = true, Width = 180 };
+    private readonly ComboBox _deck = new() { IsEditable = true, Width = 240, Visibility = Visibility.Collapsed };
     private readonly Button _send = new() { Padding = new Thickness(14, 6, 14, 6) };
     private readonly Button _export;
     private readonly TextBlock _feedback;
     private readonly TextBlock _deckNote;
+    /// <summary>Where the words go, when Anki does not say which decks it has.</summary>
+    private readonly TextBox _deckText = new() { Width = 240 };
+    private readonly Button _confirm = new() { Padding = new Thickness(14, 6, 14, 6) };
+    private readonly Border _anki;
+    private readonly TextBlock _ankiTitle;
+    private readonly TextBlock _ankiNote;
+    private readonly TextBlock _ankiScope;
+    private readonly Border _footer;
+    private AnkiStep _step;
     private readonly DispatcherTimer _refresh = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(300) };
     private IReadOnlyList<WordCard> _words = [];
     private bool _changing;
@@ -55,14 +64,15 @@ public sealed class WordsWindow : Window
     private (string? Renamed, IReadOnlyList<WordCard> Words)? _naming;
 
     /// <param name="settings">The history and the deck change here, and are kept with <paramref name="saveSettings"/>.</param>
-    public WordsWindow(
+    public WordsPage(
         WordHistory history,
         AppSettings settings,
         Action saveSettings,
         Func<SeenWord, WordCard> createCard,
         Action<string>? speak = null,
         AnkiConnect? connection = null,
-        Func<string, bool>? tryOpen = null)
+        Func<string, bool>? tryOpen = null,
+        bool showSaved = false)
     {
         _history = history;
         _settings = settings;
@@ -76,24 +86,24 @@ public sealed class WordsWindow : Window
         _mutedBrush = new SolidColorBrush(palette.Muted);
         var line = new SolidColorBrush(palette.Line);
         _accentBrush = new SolidColorBrush(PopupPalette.GetAccent(settings));
-        Title = $"{AppInfo.Name} · {UiText.Get("words.title")}";
-        Width = 760;
-        Height = Math.Min(720, Math.Max(460, SystemParameters.WorkArea.Height - 32));
-        MinWidth = 620;
-        MinHeight = 420;
-        WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        FontFamily = new FontFamily("Segoe UI");
-        FontSize = 13.5;
-        SettingsWindow.ApplyTheme(this, settings, new SolidColorBrush(palette.Page), _textBrush);
+        Foreground = _textBrush;
 
+        Resources["OtherTabs"] = ContrastTheme.IsOn ? 1d : 0.6;
         _historyTab = CreateTab(UiText.Get("words.history"));
         _savedTab = CreateTab(UiText.Get("words.saved"));
-        _historyTab.IsChecked = true;
+        (showSaved ? _savedTab : _historyTab).IsChecked = true;
         _search = new TextBox();
         _count = CreateText(12);
         _feedback = CreateText(12);
         _deckNote = CreateText(12);
-        _deckNote.Margin = new Thickness(0, 0, 0, 10);
+        _deckNote.Margin = new Thickness(0, 8, 0, 0);
+        _ankiTitle = CreateText(16);
+        _ankiTitle.Foreground = _textBrush;
+        _ankiTitle.FontWeight = FontWeights.SemiBold;
+        _ankiNote = CreateText(13);
+        _ankiNote.Margin = new Thickness(0, 3, 0, 0);
+        _ankiScope = CreateText(13);
+        _ankiScope.Text = UiText.Get("words.anki.scope");
         _empty = CreateText(14);
         _empty.TextAlignment = TextAlignment.Center;
         _empty.MaxWidth = 420;
@@ -120,8 +130,17 @@ public sealed class WordsWindow : Window
             BorderBrush = line, BorderThickness = new Thickness(0, 1, 0, 0),
             Padding = new Thickness(24, 12, 24, 12), Child = CreateFooter()
         };
+        _anki = new Border
+        {
+            Background = new SolidColorBrush(palette.Background), BorderBrush = line, BorderThickness = new Thickness(0, 1, 0, 0),
+            Padding = new Thickness(24, 16, 24, 18), Child = CreateAnkiStep(), Visibility = Visibility.Collapsed
+        };
+        DependencyPropertyDescriptor.FromProperty(TextBlock.TextProperty, typeof(TextBlock)).AddValueChanged(_feedback, (_, _) => ShowFooter());
+        _footer = footer;
         DockPanel.SetDock(footer, Dock.Bottom);
+        DockPanel.SetDock(_anki, Dock.Bottom);
         root.Children.Add(footer);
+        root.Children.Add(_anki);
         var body = new Grid();
         body.Children.Add(_list);
         body.Children.Add(_empty);
@@ -141,25 +160,24 @@ public sealed class WordsWindow : Window
         _history.Changed += OnHistoryChanged;
         PreviewKeyDown += (_, eventArgs) =>
         {
-            if (eventArgs.Key != Key.Escape || _deck.IsDropDownOpen || _level.IsDropDownOpen || _order.IsDropDownOpen) return;
+            if (eventArgs.Key != Key.Escape || _naming is null && _step == AnkiStep.None) return;
             eventArgs.Handled = true;
-            if (_naming is null) Close();
-            else FinishNaming(keep: false);
+            if (_naming is not null) FinishNaming(keep: false);
+            else ShowAnkiStep(AnkiStep.None);
         };
         Loaded += async (_, _) => await FindDecksAsync();
-        Closed += (_, _) =>
-        {
-            _refresh.Stop();
-            _history.Changed -= OnHistoryChanged;
-            _connection.Dispose();
-        };
         Reload();
+    }
+
+    public override void OnLeft()
+    {
+        _refresh.Stop();
+        _history.Changed -= OnHistoryChanged;
+        _connection.Dispose();
     }
 
     /// <summary>The words on the list, in order.</summary>
     public IReadOnlyList<WordCard> VisibleWords => _list.Items.Cast<WordCard>().ToArray();
-
-    public void ShowSaved() => _savedTab.IsChecked = true;
 
     private void OnHistoryChanged()
     {
@@ -287,7 +305,7 @@ public sealed class WordsWindow : Window
     private void DeleteDeck(string deck)
     {
         var count = _words.Count(word => word.Deck == deck);
-        if (count > 0 && MessageBox.Show(this, UiText.Get("words.deck.delete.confirm", deck, $"{count:N0}"), Title,
+        if (count > 0 && MessageBox.Show(Window.GetWindow(this)!, UiText.Get("words.deck.delete.confirm", deck, $"{count:N0}"), UiText.Get("words.title"),
                 MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel) != MessageBoxResult.OK) return;
         Try(() =>
         {
@@ -361,9 +379,14 @@ public sealed class WordsWindow : Window
     private void RefreshTarget()
     {
         var count = _list.SelectedItems.Count > 0 ? _list.SelectedItems.Count : _list.Items.Count;
-        _send.Content = count == 1 ? UiText.Get("words.anki.send.one") : UiText.Get("words.anki.send.other", $"{count:N0}");
-        _send.IsEnabled = _export.IsEnabled = count > 0;
-        _ankiActions.Visibility = count > 0 ? Visibility.Visible : Visibility.Hidden;
+        _send.IsEnabled = _export.IsEnabled = _confirm.IsEnabled = count > 0;
+        if (count == 0) ShowAnkiStep(AnkiStep.None);
+        ShowFooter();
+        var words = count == 1 ? UiText.Get("words.count.one") : UiText.Get("words.count.other", $"{count:N0}");
+        _ankiTitle.Text = UiText.Get(_step == AnkiStep.Export ? "words.anki.export.title" : "words.anki.send.title", words);
+        _ankiScope.Visibility = _list.SelectedItems.Count > 0 || count == 1 ? Visibility.Collapsed : Visibility.Visible;
+        _confirm.Content = _step == AnkiStep.Export ? UiText.Get("words.anki.export.choose")
+            : count == 1 ? UiText.Get("words.anki.send.one") : UiText.Get("words.anki.send.other", $"{count:N0}");
         ShowDeckNote();
     }
 
@@ -375,13 +398,19 @@ public sealed class WordsWindow : Window
         if (deck is not null) _deckNote.Text = UiText.Get("words.anki.deck.inside", GetAnkiDeck(), deck);
     }
 
-    private string GetAnkiDeck() => _deck.Text.Trim() is { Length: > 0 } deck ? deck : UiText.Get("words.anki.deck.default");
+    private string AnkiDeckText
+    {
+        get => _deck.Visibility == Visibility.Visible ? _deck.Text : _deckText.Text;
+        set => _deck.Text = _deckText.Text = value;
+    }
+
+    private string GetAnkiDeck() => AnkiDeckText.Trim() is { Length: > 0 } deck ? deck : UiText.Get("words.anki.deck.default");
 
     private DockPanel CreateHeader()
     {
         var tabs = new StackPanel { Orientation = Orientation.Horizontal };
-        tabs.Children.Add(_historyTab);
         tabs.Children.Add(_savedTab);
+        tabs.Children.Add(_historyTab);
         var right = new StackPanel { Orientation = Orientation.Horizontal };
         right.Children.Add(CreateHintedBox(_search, UiText.Get("words.search"), 220));
         right.Children.Add(CreateMenuButton());
@@ -474,7 +503,7 @@ public sealed class WordsWindow : Window
     private void ClearHistory()
     {
         var count = _words.Count(word => !word.IsSaved);
-        if (MessageBox.Show(this, UiText.Get("words.clear.confirm", $"{count:N0}"), Title,
+        if (MessageBox.Show(Window.GetWindow(this)!, UiText.Get("words.clear.confirm", $"{count:N0}"), UiText.Get("words.title"),
                 MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel) != MessageBoxResult.OK) return;
         Try(() =>
         {
@@ -495,6 +524,7 @@ public sealed class WordsWindow : Window
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
             ItemTemplate = (DataTemplate)Templates["Word"]
         };
+        if (ContrastTheme.IsOn) list.ItemContainerStyle = FlatControls.OutlinedRowStyle;
         list.Resources["Accent"] = _accentBrush;
         list.Resources["Muted"] = _mutedBrush;
         list.Resources["Hanzi"] = _settings.CreateHanziFont();
@@ -509,7 +539,11 @@ public sealed class WordsWindow : Window
         list.AddHandler(System.Windows.Controls.Primitives.ButtonBase.ClickEvent, new RoutedEventHandler((_, eventArgs) =>
         {
             if (eventArgs.OriginalSource is not Button { DataContext: WordCard word } button) return;
-            if (Equals(button.Tag, "Save")) SetSaved([word], !word.IsSaved);
+            if (Equals(button.Tag, "Save"))
+            {
+                SetSaved([word], !word.IsSaved);
+                Motion.ScaleFrom(button, 0.6, 320, bounces: true);
+            }
             else if (Equals(button.Tag, "Deck"))
             {
                 button.ContextMenu = new ContextMenu { PlacementTarget = button, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
@@ -560,7 +594,7 @@ public sealed class WordsWindow : Window
         var words = _list.SelectedItems.Cast<WordCard>().ToArray();
         if (words.Length == 0) return;
         if ((words.Length > 1 || words[0].IsSaved) &&
-            MessageBox.Show(this, UiText.Get("words.remove.confirm", $"{words.Length:N0}"), Title,
+            MessageBox.Show(Window.GetWindow(this)!, UiText.Get("words.remove.confirm", $"{words.Length:N0}"), UiText.Get("words.title"),
                 MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel) != MessageBoxResult.OK) return;
         _list.SelectedItems.Clear();
         foreach (var word in words)
@@ -573,40 +607,91 @@ public sealed class WordsWindow : Window
         }
     }
 
+    /// <summary>Both ways to take the words out. Each one explains itself before doing anything.</summary>
     private DockPanel CreateFooter()
     {
-        _deck.Text = _settings.AnkiDeck ?? UiText.Get("words.anki.deck.default");
-        _deck.ToolTip = UiText.Get("words.anki.deck.tip");
-        AutomationProperties.SetName(_deck, UiText.Get("words.anki.deck"));
         _send.SetResourceReference(StyleProperty, "AccentButtonStyle");
+        _send.Content = UiText.Get("words.anki.send");
         _send.ToolTip = UiText.Get("words.anki.send.tip");
-        _send.Click += async (_, _) => await SendAsync();
-        _export.Click += async (_, _) => await ExportAsync();
-        var label = CreateText(13);
-        label.Text = UiText.Get("words.anki.deck");
-        label.VerticalAlignment = VerticalAlignment.Center;
-        label.Margin = new Thickness(0, 0, 8, 0);
+        _send.Click += (_, _) => ShowAnkiStep(AnkiStep.Send);
+        _export.Click += (_, _) => ShowAnkiStep(AnkiStep.Export);
         _export.Margin = new Thickness(8, 0, 8, 0);
-        foreach (var control in new FrameworkElement[] { label, _deck, _export, _send }) _ankiActions.Children.Add(control);
+        _ankiActions.Children.Add(_export);
+        _ankiActions.Children.Add(_send);
         DockPanel.SetDock(_ankiActions, Dock.Right);
         _feedback.VerticalAlignment = VerticalAlignment.Center;
         _feedback.Margin = new Thickness(0, 0, 16, 0);
         AutomationProperties.SetLiveSetting(_feedback, AutomationLiveSetting.Polite);
-        _deck.AddHandler(System.Windows.Controls.Primitives.TextBoxBase.TextChangedEvent, new TextChangedEventHandler((_, _) => ShowDeckNote()));
-        DockPanel.SetDock(_deckNote, Dock.Top);
-        var footer = new DockPanel();
-        footer.Children.Add(_deckNote);
-        footer.Children.Add(_ankiActions);
-        footer.Children.Add(_feedback);
-        return footer;
+        return new DockPanel { Children = { _ankiActions, _feedback } };
     }
 
+    /// <summary>What will be sent and to which deck, over the buttons that ask for it.</summary>
+    private StackPanel CreateAnkiStep()
+    {
+        AnkiDeckText = _settings.AnkiDeck ?? UiText.Get("words.anki.deck.default");
+        _deck.AddHandler(System.Windows.Controls.Primitives.TextBoxBase.TextChangedEvent, new TextChangedEventHandler((_, _) => ShowDeckNote()));
+        _deckText.TextChanged += (_, _) => ShowDeckNote();
+        foreach (var control in new Control[] { _deck, _deckText }) AutomationProperties.SetName(control, UiText.Get("words.anki.deck"));
+        var label = CreateText(13);
+        label.Foreground = _textBrush;
+        label.Text = UiText.Get("words.anki.deck");
+        label.VerticalAlignment = VerticalAlignment.Center;
+        label.Margin = new Thickness(0, 0, 12, 0);
+        var cancel = CreateQuietButton(UiText.Get("settings.cancel"));
+        cancel.Margin = new Thickness(8, 0, 8, 0);
+        cancel.Click += (_, _) => ShowAnkiStep(AnkiStep.None);
+        _confirm.SetResourceReference(StyleProperty, "AccentButtonStyle");
+        _confirm.Click += async (_, _) => await (_step == AnkiStep.Export ? ExportAsync() : SendAsync());
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Children = { cancel, _confirm } };
+        DockPanel.SetDock(actions, Dock.Right);
+        var deck = new StackPanel { Orientation = Orientation.Horizontal, Children = { label, _deck, _deckText } };
+        return new StackPanel
+        {
+            Children = { _ankiTitle, _ankiNote, _ankiScope, new DockPanel { Margin = new Thickness(0, 14, 0, 0), Children = { actions, deck } }, _deckNote }
+        };
+    }
+
+    private void ShowAnkiStep(AnkiStep step)
+    {
+        if (_step == step) return;
+        var wasOpen = _step != AnkiStep.None;
+        _step = step;
+        _anki.Visibility = step == AnkiStep.None ? Visibility.Collapsed : Visibility.Visible;
+        ShowFooter();
+        if (step == AnkiStep.None) return;
+        _feedback.Text = string.Empty;
+        DescribeAnkiStep();
+        RefreshTarget();
+        if (!wasOpen) Motion.Appear(_anki, rise: 24);
+        _ = FindDecksAsync();
+        Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
+        {
+            // The list selects its text by itself.
+            if (_deck.IsVisible) _deck.Focus();
+            else if (_deckText.Focus()) _deckText.SelectAll();
+        });
+    }
+
+    /// <summary>While a step is open its own button is the only one. What happened is said below it.</summary>
+    private void ShowFooter()
+    {
+        _ankiActions.Visibility = _step != AnkiStep.None ? Visibility.Collapsed : _list.Items.Count > 0 ? Visibility.Visible : Visibility.Hidden;
+        _footer.Visibility = _step != AnkiStep.None && _feedback.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void DescribeAnkiStep() => _ankiNote.Text = UiText.Get(
+        _step == AnkiStep.Export ? "words.anki.export.note" : _deck.Visibility == Visibility.Visible ? "words.anki.send.connected" : "words.anki.send.note");
+
+    /// <summary>Without an answer of Anki there is no list to choose from, only a name to write.</summary>
     private async Task FindDecksAsync()
     {
-        if (await _connection.FindDecksAsync() is not { } decks) return;
-        var text = _deck.Text;
+        if (await _connection.FindDecksAsync() is not { Count: > 0 } decks) return;
+        var text = AnkiDeckText;
         _deck.ItemsSource = decks;
-        _deck.Text = text;
+        _deck.Visibility = Visibility.Visible;
+        _deckText.Visibility = Visibility.Collapsed;
+        AnkiDeckText = text;
+        DescribeAnkiStep();
     }
 
     private async Task SendAsync()
@@ -618,6 +703,8 @@ public sealed class WordsWindow : Window
         {
             var cards = words.Select(word => word.CreateAnkiCard()).ToArray();
             var delivery = await _sender.SendAsync(deck, cards);
+            // Without Anki on this computer, the file is what is left.
+            ShowAnkiStep(delivery == AnkiDelivery.NotInstalled ? AnkiStep.Export : AnkiStep.None);
             return delivery switch
             {
                 AnkiDelivery.Imported => UiText.Get("words.anki.imported", cards.Select(card => card.GetDeck(deck)).Distinct().ToArray() is [var only] ? only : deck),
@@ -634,11 +721,12 @@ public sealed class WordsWindow : Window
         var deck = RememberDeck();
         var name = string.Concat(deck.Select(character => Path.GetInvalidFileNameChars().Contains(character) ? '-' : character));
         var dialog = new SaveFileDialog { FileName = $"{name}.apkg", Filter = "Anki (*.apkg)|*.apkg", DefaultExt = ".apkg" };
-        if (words.Length == 0 || dialog.ShowDialog(this) != true) return;
+        if (words.Length == 0 || dialog.ShowDialog(Window.GetWindow(this)) != true) return;
         await RunAsync(async () =>
         {
             var cards = words.Select(word => word.CreateAnkiCard()).ToArray();
             await Task.Run(() => AnkiPackage.Write(dialog.FileName, deck, cards));
+            ShowAnkiStep(AnkiStep.None);
             return UiText.Get("words.anki.exported", Path.GetFileName(dialog.FileName));
         });
     }
@@ -646,7 +734,7 @@ public sealed class WordsWindow : Window
     private string RememberDeck()
     {
         var deck = GetAnkiDeck();
-        _deck.Text = deck;
+        AnkiDeckText = deck;
         _settings.AnkiDeck = deck;
         _saveSettings();
         return deck;
@@ -654,7 +742,7 @@ public sealed class WordsWindow : Window
 
     private async Task RunAsync(Func<Task<string>> action)
     {
-        _send.IsEnabled = _export.IsEnabled = false;
+        _send.IsEnabled = _export.IsEnabled = _confirm.IsEnabled = false;
         _feedback.Text = UiText.Get("words.anki.working");
         try
         {
@@ -709,6 +797,13 @@ public sealed class WordsWindow : Window
         return button;
     }
 
+    private enum AnkiStep
+    {
+        None,
+        Send,
+        Export
+    }
+
     private sealed record Choice(int? Value, string Label)
     {
         public override string ToString() => Label;
@@ -738,7 +833,7 @@ public sealed class WordsWindow : Window
                             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
           <ControlTemplate x:Key="Tab" TargetType="RadioButton">
             <Grid Background="Transparent">
-              <ContentPresenter x:Name="Text" Margin="0,2,0,7" Opacity="0.6" />
+              <ContentPresenter x:Name="Text" Margin="0,2,0,7" Opacity="{DynamicResource OtherTabs}" />
               <Border x:Name="Mark" Height="2" CornerRadius="1" VerticalAlignment="Bottom"
                       Background="{TemplateBinding BorderBrush}" Visibility="Hidden" />
             </Grid>

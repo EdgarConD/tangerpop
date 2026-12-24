@@ -29,6 +29,7 @@ public sealed class StrokeOrderWindow : Window
     private readonly Brush _accentBrush;
     private readonly Brush _primaryBrush;
     private readonly Brush _mutedBrush;
+    private readonly SolidColorBrush _paperBrush;
     private readonly FontFamily _hanziFont;
     private readonly List<ShapePath> _strokePaths = [];
     private readonly List<TextBlock> _strokeNumbers = [];
@@ -64,6 +65,8 @@ public sealed class StrokeOrderWindow : Window
         _accentBrush = new SolidColorBrush(PopupPalette.GetAccent(normalized));
         _primaryBrush = new SolidColorBrush(palette.Text);
         _mutedBrush = new SolidColorBrush(palette.Muted);
+        // The strokes are drawn on white paper, unless Windows has colors for everything.
+        _paperBrush = new SolidColorBrush(ContrastTheme.Current?.Page ?? Colors.White);
         _hanziFont = normalized.CreateHanziFont();
 
         Title = UiText.Get("strokes.title", word);
@@ -157,7 +160,7 @@ public sealed class StrokeOrderWindow : Window
             Width = 300,
             Height = 300
         };
-        var guideCanvas = CreateGuideCanvas(borderColor);
+        var guideCanvas = CreateGuideCanvas(borderColor, _paperBrush);
         drawingSurface.Children.Add(new Viewbox
         {
             Stretch = Stretch.Uniform,
@@ -172,7 +175,7 @@ public sealed class StrokeOrderWindow : Window
         {
             Padding = new Thickness(8),
             CornerRadius = new CornerRadius(12),
-            Background = new SolidColorBrush(Colors.White),
+            Background = _paperBrush,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
             Child = drawingSurface
@@ -211,13 +214,13 @@ public sealed class StrokeOrderWindow : Window
         };
     }
 
-    private Canvas CreateGuideCanvas(Color borderColor)
+    private Canvas CreateGuideCanvas(Color borderColor, Brush paper)
     {
         var canvas = new Canvas
         {
             Width = 1024,
             Height = 1024,
-            Background = Brushes.White
+            Background = paper
         };
         var brush = new SolidColorBrush(borderColor) { Opacity = 0.55 };
         AddGuide(512, 0, 512, 1024);
@@ -350,8 +353,8 @@ public sealed class StrokeOrderWindow : Window
                 FontFamily = new FontFamily("Segoe UI"),
                 FontSize = 34,
                 FontWeight = FontWeights.Bold,
-                Foreground = new SolidColorBrush(Color.FromRgb(239, 68, 68)),
-                Background = new SolidColorBrush(Colors.White) { Opacity = 0.76 },
+                Foreground = ContrastTheme.IsOn ? _primaryBrush : new SolidColorBrush(Color.FromRgb(239, 68, 68)),
+                Background = new SolidColorBrush(_paperBrush.Color) { Opacity = 0.76 },
                 Visibility = Visibility.Collapsed
             };
             var point = index < data.Medians.Count

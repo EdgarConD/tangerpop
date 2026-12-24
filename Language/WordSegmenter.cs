@@ -15,13 +15,21 @@ internal sealed class WordSegmenter
     private const int MinimumContextRunes = 12;
     private static readonly double ZipfConstant = Math.Log(Math.Log(FrequencyListSize) + 0.5772d);
 
-    private readonly IChineseDictionary _dictionary;
-    private readonly WordDifficultyService? _difficultyService;
+    private readonly int _maximumWordLength;
+    private readonly Func<string, (bool Exists, int? FrequencyRank)> _lookup;
 
     public WordSegmenter(IChineseDictionary dictionary, WordDifficultyService? difficultyService)
+        : this(dictionary.MaximumWordLength, word => dictionary.Find(word) is [var entry, ..]
+            ? (true, difficultyService?.Lookup(word, entry.Simplified)?.FrequencyRank)
+            : (false, null))
     {
-        _dictionary = dictionary;
-        _difficultyService = difficultyService;
+    }
+
+    /// <param name="lookup">Whether a word exists, and its place among the most frequent ones.</param>
+    public WordSegmenter(int maximumWordLength, Func<string, (bool Exists, int? FrequencyRank)> lookup)
+    {
+        _maximumWordLength = maximumWordLength;
+        _lookup = lookup;
     }
 
     /// <summary>Returns the rune range of the word that contains the target rune.</summary>
@@ -29,9 +37,15 @@ internal sealed class WordSegmenter
     {
         // Distant text does not change the split around the cursor, so long
         // contexts only pay for the nearby dictionary lookups.
-        var margin = Math.Max(MinimumContextRunes, _dictionary.MaximumWordLength);
+        var margin = Math.Max(MinimumContextRunes, _maximumWordLength);
         var first = Math.Max(0, target - margin);
         var last = Math.Min(runes.Count, target + margin + 1);
+        return Split(runes, first, last).First(word => word.End > target);
+    }
+
+    /// <summary>The words of a part of the text, in order. A character without a word is on its own.</summary>
+    public IReadOnlyList<(int Start, int End)> Split(IReadOnlyList<Rune> runes, int first, int last)
+    {
         var count = last - first;
         var costs = new double[count + 1];
         var previous = new int[count + 1];
@@ -40,7 +54,7 @@ internal sealed class WordSegmenter
         for (var start = 0; start < count; start++)
         {
             var word = new StringBuilder();
-            var maximumEnd = Math.Min(count, start + _dictionary.MaximumWordLength);
+            var maximumEnd = Math.Min(count, start + _maximumWordLength);
             for (var end = start + 1; end <= maximumEnd; end++)
             {
                 var rune = runes[first + end - 1];
@@ -55,17 +69,16 @@ internal sealed class WordSegmenter
             }
         }
 
-        var position = target - first;
-        var wordEnd = count;
-        while (previous[wordEnd] > position) wordEnd = previous[wordEnd];
-        return (first + previous[wordEnd], first + wordEnd);
+        var words = new List<(int Start, int End)>();
+        for (var end = count; end > 0; end = previous[end]) words.Add((first + previous[end], first + end));
+        words.Reverse();
+        return words;
     }
 
     private double? GetCost(string word, int length)
     {
-        var entries = _dictionary.Find(word);
-        if (entries.Count == 0) return length == 1 ? UnknownCharacterCost : null;
-        var rank = _difficultyService?.Lookup(word, entries[0].Simplified)?.FrequencyRank;
+        var (exists, rank) = _lookup(word);
+        if (!exists) return length == 1 ? UnknownCharacterCost : null;
         return ZipfConstant + (rank is int value
             ? Math.Log(value)
             : Math.Log(FrequencyListSize) + 1d);

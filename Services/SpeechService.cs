@@ -164,6 +164,14 @@ public sealed class SpeechService : IDisposable
         return completion.Task;
     }
 
+    /// <summary>Looks for the voices again: one may have been installed since the start.</summary>
+    public async Task<IReadOnlyList<string>> RefreshAsync()
+    {
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (TryEnqueue(new RefreshCommand(completion))) await completion.Task;
+        return AvailableVoices;
+    }
+
     /// <summary>Solicita detener la pronunciación actual.</summary>
     public void Stop()
     {
@@ -265,6 +273,14 @@ public sealed class SpeechService : IDisposable
 
                     case StopCommand stop:
                         ExecuteStop(voice, stop.Completion);
+                        break;
+
+                    case RefreshCommand refresh:
+                        ReleaseComObject(voice);
+                        initialization = InitializeVoice(out voice);
+                        _automaticVoiceName = initialization.VoiceName;
+                        SetState(initialization);
+                        refresh.Completion.TrySetResult();
                         break;
 
                     case ShutdownCommand:
@@ -653,6 +669,10 @@ public sealed class SpeechService : IDisposable
                 case StopCommand stop:
                     stop.Completion.TrySetResult(SpeechResult.Failed(message));
                     break;
+
+                case RefreshCommand refresh:
+                    refresh.Completion.TrySetResult();
+                    break;
             }
         }
     }
@@ -728,6 +748,8 @@ public sealed class SpeechService : IDisposable
 
     private sealed record StopCommand(
         TaskCompletionSource<SpeechResult> Completion) : SpeechCommand;
+
+    private sealed record RefreshCommand(TaskCompletionSource Completion) : SpeechCommand;
 
     private sealed record ShutdownCommand : SpeechCommand
     {

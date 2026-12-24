@@ -63,6 +63,8 @@ internal static class FunctionalTests
             Check(new AppSettings().LexicalSelection == LexicalSelectionMode.ContainingCharacter, "The full word is looked up by default");
             Check(matcher.Match(new TextContext("朋友", 1, 1), new AppSettings().LexicalSelection)?.Text == "朋友", "Default lookup finds the word from its last character");
             TestSegmentation(new WordMatcher(dictionary, WordDifficultyService.LoadFromAppDirectory()));
+            Check(WordDifficultyService.LoadFromAppDirectory().Lookup("会")?.HskLevel == 1,
+                "Words that the HSK teaches in several levels have the first one");
             var examples = ExampleSentenceService.LoadFromAppDirectory();
             examples.Loaded.GetAwaiter().GetResult();
             TestExamples(examples);
@@ -82,6 +84,7 @@ internal static class FunctionalTests
                 using var sqlite = new SqliteChineseDictionary(database.DatabasePath);
                 Check(new[] { "都", "还", "强" }.All(word => sqlite.Find(word).Select(e => e.PinyinNumeric)
                     .SequenceEqual(dictionary.Find(word).Select(e => e.PinyinNumeric))), "The app database uses the same order");
+                SearchTests.TestSearch(Check, dictionary, sqlite);
             }
             finally { if (Directory.Exists(databaseDirectory)) Directory.Delete(databaseDirectory, true); }
 
@@ -122,7 +125,7 @@ internal static class FunctionalTests
             Check(new AppSettings { PopupOpacity = 0.55 }.Normalize().PopupOpacity == AppSettings.MinimumPopupOpacity, "An old, very transparent popup becomes readable");
             Check(new AppSettings { AccentColor = "#37c4b5" }.Normalize().AccentColor == AppSettings.DefaultAccentColor &&
                 new AppSettings { AccentColor = "#8B5CF6" }.Normalize().AccentColor == "#8B5CF6", "The old original color becomes the new one, and a chosen color stays");
-            Check(new AppSettings { HoverDelayMilliseconds = -1 }.Normalize().HoverDelayMilliseconds == 300, "Invalid dwell values are clamped");
+            Check(new AppSettings { HoverDelayMilliseconds = -1 }.Normalize().HoverDelayMilliseconds == AppSettings.MinimumHoverDelay, "Invalid dwell values are clamped");
             var settingsPath = Path.Combine(Path.GetTempPath(), "ChineseView-tests-" + Guid.NewGuid() + ".json");
             try
             {
@@ -131,7 +134,11 @@ internal static class FunctionalTests
                 Check(service.Load().EnableHoverLookup && service.Load().HoverDelayMilliseconds == 1000 && service.Load().Language == "en", "Reload preferences");
                 // Options that no longer exist in the file are ignored.
                 File.WriteAllText(settingsPath, "{\"autoHideSeconds\":5,\"ocrScanArea\":\"CurrentMonitor\",\"maxPronunciations\":3}");
-                Check(!service.Load().EnableHoverLookup && service.Load().HoverDelayMilliseconds == 650, "Old preferences migrate with automatic lookup disabled");
+                Check(!service.Load().EnableHoverLookup && service.Load().AutoHideSeconds == 5, "Old preferences migrate with automatic lookup disabled");
+                Check(new AppSettings() is { AutoHideSeconds: 3, HoverDelayMilliseconds: 200, PinyinAboveHanzi: true, EnableHoverLookup: false, AutoPronounce: false },
+                    "At first, the results are fast and have the pinyin above");
+                File.WriteAllText(settingsPath, "{\"autoHideSeconds\":5,\"hoverDelayMilliseconds\":650,\"pinyinAboveHanzi\":false}");
+                Check(service.Load() is { AutoHideSeconds: 5, HoverDelayMilliseconds: 650, PinyinAboveHanzi: false }, "What the user already had stays the same");
             }
             finally { if (File.Exists(settingsPath)) File.Delete(settingsPath); }
 
@@ -141,21 +148,37 @@ internal static class FunctionalTests
             TestOcrGeometry();
             TestCharacterBounds();
             LiveTextTests.TestChanges(Check);
+            SearchTests.TestMarks(Check);
+            SearchTests.TestPinyinAbove(Check);
             WordsTests.TestSentences(Check);
             WordsTests.TestHistory(Check);
             WordsTests.TestAnki(Check);
             if (args.Contains("--ui"))
             {
+                // The pictures show the final state. TestMainWindow looks at the animations.
+                Motion.Simulated = false;
                 TestPopup(matcher, examples, args);
                 TestHighlight();
+                TestMainWindow(matcher, dictionary, args);
                 TestSettingsWindow(args);
+                TestMissingVoice(args);
                 TestShortcuts(args);
                 TestWords(matcher, args);
+                TestSearchWindow(dictionary, args);
                 TestStartNotice(args);
+                TestTrayMenu();
                 TestOverlay();
                 TestStrokeOrder(args);
+                TestContrastThemes(matcher, dictionary, examples, args);
                 TestLanguageChange(matcher, examples, args);
                 DictionaryTests.WithServer((dictionaries, german) => TestDictionaryWindows(matcher, dictionaries, german, args));
+                if (args.Contains("--sample"))
+                {
+                    TestSample(matcher);
+                    TestTrayMenuOnScreen(args);
+                }
+
+                if (args.Contains("--film")) Film(matcher, dictionary, args);
                 if (args.Contains("--screen")) TestOnScreen(matcher, args);
                 if (args.Contains("--live")) TestLiveText(args);
             }
@@ -260,13 +283,18 @@ internal static class FunctionalTests
 
     private static void TestPopup(WordMatcher matcher, ExampleSentenceService examples, string[] args)
     {
-        _ = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-        var settings = new AppSettings();
+        var application = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        // The clicks of the tests do not go through the loop of WPF, which does this in the application.
+        SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext(application.Dispatcher));
+        // Most of the checks look for the pinyin next to the meaning. The ones of the pinyin above are at the end.
+        var settings = new AppSettings { PinyinAboveHanzi = false };
         var difficulties = WordDifficultyService.LoadFromAppDirectory();
         var popup = new HoverPopup(settings)
         {
             AlternativesProvider = matcher.FindAlternatives,
-            CanPronounce = () => true
+            CanPronounce = () => true,
+            // They would be taken from whoever is using the computer.
+            KeysAllowed = () => false
         };
         // Outside of every monitor: the window is real, but nobody sees it.
         var far = new ScreenPoint(-20000, -20000);
@@ -318,6 +346,7 @@ internal static class FunctionalTests
         Check(Shows("Ejemplos"), "The examples stay open for the next word");
         Click("Ejemplos");
         Check(!Shows("Tatoeba"), "The button closes the examples");
+        TestPopupKeys(popup, () => Show("女朋友", "朋"), () => Shows("Tatoeba"));
         popup.ExamplesProvider = _ => [];
         Show("女朋友", "朋");
         Check(Buttons().Length == 2, "Words without examples have no button");
@@ -328,6 +357,11 @@ internal static class FunctionalTests
         Click("Fijar");
         Check(popup.IsPinned && Buttons().Any(b => Equals(b.Content, "Soltar")), "Pin action is wired and shows its state");
         Click("Soltar");
+        Check(Buttons().Select(b => b.Content).OfType<string>().TakeLast(4).SequenceEqual(["Copiar", "Trazos", "Fijar", "Otras acciones…"]),
+            "Only the most used actions are in view");
+        Click("Otras acciones…");
+        Check(Buttons().Any(b => Equals(b.Content, "Copiar ficha")) && Buttons().All(b => !Equals(b.Content, "Otras acciones…")), "The others are one step away");
+        Render(args, "popup-otras-acciones", root);
         Click("Ajustar");
         Render(args, "popup-ajustar", root);
         TextContext? requested = null;
@@ -354,6 +388,38 @@ internal static class FunctionalTests
         Buttons().Single(b => b.Content is string text && text.EndsWith("más")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Check(Descendants(root).OfType<TextBlock>().Count(IsShown) > before, "Long entries open on request");
 
+        Show("女朋友", "朋");
+        Click("Más");
+        Check(Buttons().Any(b => Equals(b.Content, "Otras acciones…")) && Buttons().All(b => !Equals(b.Content, "Copiar ficha")), "The next word starts with the short menu");
+        // Its characters have their own pinyin.
+        Click("Más");
+        settings.PinyinAboveHanzi = true;
+        foreach (var (mode, name) in new[] { (DifficultyColorMode.None, "un-color"), (DifficultyColorMode.Tone, "tonos") })
+        {
+            settings.DifficultyColors = mode;
+            popup.ApplySettings(settings);
+            Show("女朋友", "女");
+            var syllables = Descendants(root).OfType<TextBlock>().First().Inlines.OfType<System.Windows.Documents.InlineUIContainer>()
+                .Select(piece => string.Join("", ((StackPanel)piece.Child).Children.OfType<TextBlock>().Select(text => text.Text))).ToArray();
+            Check(syllables.SequenceEqual(["nǚ女", "péng朋", "you友"]), $"The pinyin goes over each character (found {string.Join(" ", syllables)})");
+            // The title contains the ones that go over it.
+            var above = Descendants(Descendants(root).OfType<TextBlock>().First()).ToHashSet();
+            var below = Descendants(root).OfType<TextBlock>().Where(b => IsShown(b) && !above.Contains(b))
+                .Select(b => string.Concat(b.Inlines.OfType<System.Windows.Documents.Run>().Select(run => run.Text)))
+                .Where(text => text.Contains("péng")).ToArray();
+            Check(below.Length == 0, $"And not again below (found {string.Join(" | ", below)})");
+            Render(args, $"popup-pinyin-arriba-{name}", root);
+        }
+
+        Show("长大", "长");
+        Render(args, "popup-pinyin-arriba-corta", root);
+        Show("一不做，二不休", "一不做");
+        Render(args, "popup-pinyin-arriba-larga", root);
+        settings.PinyinAboveHanzi = false;
+        settings.DifficultyColors = DifficultyColorMode.None;
+
+        // Long words are smaller.
+        Show("女朋友", "朋");
         settings.HanziFont = "KaiTi";
         settings.HanziFontSize = 60;
         popup.ApplySettings(settings);
@@ -376,14 +442,12 @@ internal static class FunctionalTests
             foreach (var theme in new[] { AppTheme.Dark, AppTheme.Light })
             {
                 var service = new SettingsService(path);
-                var window = new SettingsWindow(new AppSettings { Theme = theme, EnableHoverLookup = true, ExcludedApplications = ["juego", "chrome"] }, service,
-                    ["Voz de prueba"], (_, _) => throw new NotSupportedException(), [HotKeyCommand.SelectImage])
-                {
-                    WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000, ShowActivated = false
-                };
+                var settings = new AppSettings { Theme = theme, EnableHoverLookup = true, ExcludedApplications = ["juego", "chrome"] };
+                var settingsPage = new SettingsPage(settings, service,
+                    ["Voz de prueba"], (_, _) => throw new NotSupportedException(), [HotKeyCommand.SelectImage]);
                 AppSettings? saved = null;
-                window.SettingsChanged += settings => saved = settings;
-                window.Show();
+                settingsPage.SettingsChanged += changed => saved = changed;
+                var window = Open(settingsPage, settings, MainSection.Settings);
                 var root = (FrameworkElement)window.Content;
                 var fonts = Descendants(root).OfType<ComboBox>()
                     .Single(c => AutomationProperties.GetName(c) == "Fuente china");
@@ -417,22 +481,368 @@ internal static class FunctionalTests
                 Check(window.Resources.Values.OfType<GradientBrush>().Any(brush => brush.GradientStops.Any(stop =>
                     $"#{stop.Color.R:X2}{stop.Color.G:X2}{stop.Color.B:X2}" == accent)), "Also the text boxes");
                 if (theme == AppTheme.Dark) TestExcludedApplications(root);
+                Check(Descendants(root).OfType<Button>().All(b => b.Content is not ("Guardar" or "Aplicar" or "Cancelar")), "There is nothing to confirm");
+                saved = null;
                 fonts.SelectedIndex = fonts.SelectedIndex == 0 ? 1 : 0;
                 var font = AutomationProperties.GetName(fonts) + fonts.SelectedItem;
-                Descendants(root).OfType<Button>().Single(b => Equals(b.Content, "Aplicar"))
-                    .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                Check(window.IsVisible && saved is not null && font.Contains(saved.HanziFont) && service.Load().HanziFont == saved.HanziFont &&
-                    Descendants(root).OfType<TextBlock>().Any(block => IsShown(block) && block.Text == "Cambios aplicados."), "Applying saves and keeps the settings open");
-                Render(args, $"configuracion-{theme}-aplicado", root);
-                saved = null;
-                Descendants(root).OfType<Button>().Single(b => Equals(b.Content, "Guardar"))
-                    .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                Check(saved is not null && font.Contains(saved.HanziFont) && service.Load().HanziFont == saved.HanziFont,
-                    "Saving keeps the chosen font");
-                Check(!window.IsVisible, "Saving closes the settings");
+                Wait(300);
+                Check(window.IsVisible && saved is not null && font.Contains(saved.HanziFont) && service.Load().HanziFont == saved.HanziFont,
+                    "A change is saved and applied at once");
+                Toggle(root, "Modo juego");
+                window.Close();
+                Check(saved!.GameMode && service.Load().GameMode, "Closing at once does not lose the last change");
             }
         }
         finally { if (File.Exists(path)) File.Delete(path); }
+    }
+
+    private static double NaturalWidth(TextBlock label) => new FormattedText(
+        label.Text, System.Globalization.CultureInfo.CurrentUICulture, label.FlowDirection,
+        new Typeface(label.FontFamily, label.FontStyle, label.FontWeight, label.FontStretch), label.FontSize, Brushes.Black, 1).Width;
+
+    /// <summary>The window of the application with one page. It is real, but outside of every monitor.</summary>
+    private static MainWindow Open(AppPage page, AppSettings settings, MainSection section)
+    {
+        var window = new MainWindow(settings, _ => page)
+        {
+            WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000, ShowActivated = false
+        };
+        window.Open(section);
+        return window;
+    }
+
+    /// <summary>The first section, and how the window goes from one to another.</summary>
+    private static void TestMainWindow(WordMatcher matcher, IChineseDictionary dictionary, string[] args)
+    {
+        var difficulties = WordDifficultyService.LoadFromAppDirectory();
+        var search = new WordSearch(dictionary, difficulties);
+        static void Click(FrameworkElement control)
+        {
+            if (control is CheckBox box) box.IsChecked = box.IsChecked != true;
+            control.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent, control));
+        }
+
+        WordCard CreateCard(SeenWord word) => new(word, () => WordReadings.Merge(matcher.LookupExact(word.Simplified)!.Entries, [], true),
+            difficulties.Lookup(word.Simplified, word.Traditional), prefersTraditional: false);
+        WordsTests.InFolder(folder =>
+        {
+            using var history = new WordHistory(Path.Combine(folder, "words.sqlite3"));
+            string[] words = ["蝴蝶", "朋友", "环境", "图书馆", "学习", "电影", "天气", "咖啡", "火车", "音乐", "春天", "月亮"];
+            for (var index = 0; index < words.Length; index++)
+                history.Record(words[index], dictionary.Find(words[index])[0].Traditional, null, DateTimeOffset.Now.AddDays(-(index * index / 14)));
+            foreach (var word in words[1..4]) history.SetSaved(word, dictionary.Find(word)[0].Traditional, true, null, DateTimeOffset.Now);
+            var path = Path.Combine(folder, "settings.json");
+            foreach (var theme in new[] { AppTheme.Light, AppTheme.Dark })
+            {
+                var settings = new AppSettings { Theme = theme, EnableLiveText = true };
+                var events = new List<string>();
+                AppSettings? saved = null;
+                HomePage CreateHome()
+                {
+                    var page = new HomePage(settings, search.Find, hit => CreateCard(
+                        new SeenWord(hit.Entry.Simplified, hit.Entry.Traditional, 0, default, default, null, IsSaved: false)),
+                        history.Read, CreateCard);
+                    page.PauseChanged += paused => events.Add($"pausa {paused}");
+                    page.HoverChanged += isOn => events.Add($"cursor {isOn}");
+                    page.LiveTextChanged += isOn => events.Add($"marcas {isOn}");
+                    page.ImageRequested += () => events.Add("imagen");
+                    page.WordsRequested += () => events.Add("palabras");
+                    page.SeenWordChosen += (word, _) => events.Add(word.Simplified);
+                    return page;
+                }
+
+                GuidePage CreateGuide()
+                {
+                    var page = new GuidePage(settings);
+                    page.HoverChanged += isOn => events.Add($"guía {isOn}");
+                    page.WordsRequested += () => events.Add("guía palabras");
+                    page.TourRequested += () => events.Add("recorrido");
+                    return page;
+                }
+
+                SettingsPage CreateSettings()
+                {
+                    var page = new SettingsPage(settings, new SettingsService(path), ["Voz de prueba"]);
+                    page.SettingsChanged += changed => saved = changed;
+                    return page;
+                }
+
+                var window = new MainWindow(settings, section => section switch
+                {
+                    MainSection.Words => new WordsPage(history, settings, () => { }, CreateCard),
+                    MainSection.Settings => CreateSettings(),
+                    MainSection.Guide => CreateGuide(),
+                    _ => CreateHome()
+                })
+                {
+                    WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000, ShowActivated = false
+                };
+                window.Open();
+                Pump();
+                var root = (FrameworkElement)window.Content;
+                T Find<T>(string name) where T : FrameworkElement => VisualDescendants(root).OfType<T>()
+                    .Single(control => control.IsVisible && (AutomationProperties.GetName(control) == name || control is ContentControl { Content: string text } && text == name));
+                var home = (HomePage)window.Page!;
+                Check(window.Section == MainSection.Home && Find<RadioButton>("Inicio").IsChecked == true, "The window opens in its first section");
+                Check(Find<CheckBox>("Tangerpop").IsChecked == true && Find<CheckBox>("Marcar el texto chino de la pantalla").IsChecked == true &&
+                    Find<CheckBox>("Consultar al detener el cursor").IsChecked == false, "The first section tells what is on");
+                Check(VisualDescendants(root).OfType<RadioButton>().All(tab => tab.ActualWidth is > 85 and <= 100 &&
+                    VisualDescendants(tab).OfType<TextBlock>().All(label => label.ActualWidth <= tab.ActualWidth && NaturalWidth(label) <= label.ActualWidth + 0.5)),
+                    "The name of each section fits");
+                bool Says(string text) => VisualDescendants(root).OfType<TextBlock>().Any(block => block.IsVisible && block.Text == text);
+                Check(Find<Button>("朋友").ActualWidth > 380 && Find<Button>("Leer una imagen").ActualWidth > 180, "The actions of the first section use its whole width");
+                Check(Find<CheckBox>("Tangerpop") is { ActualWidth: > 90, ActualHeight: > 90 }, "The button that pauses the application is the largest one");
+                Check(Says("Palabras guardadas") && Says("Últimas palabras") &&
+                    Find<Button>("朋友").TranslatePoint(new Point(), root).Y < Find<Button>("蝴蝶").TranslatePoint(new Point(), root).Y, "The saved words go first");
+                Check(Says("Hoy: 4") && Says("Consultadas en total: 12") && Says("Guardadas: 3"), "The first section counts the new words");
+                Render(args, $"principal-{theme}", root);
+                Click(Find<CheckBox>("Consultar al detener el cursor"));
+                Click(Find<CheckBox>("Marcar el texto chino de la pantalla"));
+                Click(Find<Button>("Leer una imagen"));
+                Click(Find<Button>("Ver todas"));
+                Click(Find<Button>("朋友"));
+                Click(Find<CheckBox>("Tangerpop"));
+                Check(events.SequenceEqual(["cursor True", "marcas False", "imagen", "palabras", "朋友", "pausa True"]),
+                    $"The first section has what is most used (found {string.Join(", ", events)})");
+                home.ShowState(settings, isPaused: true);
+                Pump();
+                Check(!Find<CheckBox>("Consultar al detener el cursor").IsEnabled && Find<CheckBox>("Tangerpop").IsChecked == false,
+                    "While it is paused, the rest of the options wait");
+                Render(args, $"principal-{theme}-pausa", root);
+
+                history.SetSaved("朋友", "朋友", false, null, DateTimeOffset.Now);
+                home.RefreshWords();
+                Pump();
+                Check(Says("Guardadas: 2"), "The first section follows the changes of the words");
+                history.SetSaved("朋友", "朋友", true, null, DateTimeOffset.Now);
+
+                Motion.Simulated = true;
+                home.ShowState(settings, isPaused: false);
+                var power = Find<CheckBox>("Tangerpop");
+                var on = (UIElement)power.Template.FindName("On", power);
+                Check(on.HasAnimatedProperties && power.IsChecked == true, "Turning the application on is animated");
+                Wait(800);
+                Check(on.Opacity == 1 && ((UIElement)power.Template.FindName("Ring", power)).Opacity == 0, "The animation ends in the state of the application");
+                home.ShowState(settings, isPaused: true);
+                Wait(800);
+                Check(on.Opacity == 0, "Pausing it also ends in its state");
+                Motion.Simulated = false;
+                home.ShowState(settings, isPaused: false);
+                Check(on.Opacity == 1, "Nothing moves when Windows avoids the animations");
+
+                string? address = null;
+                window.PageRequested += page => address = page;
+                Click(Find<Button>("Donar"));
+                Check(address == AppInfo.DonationAddress, "Donating is in the bar of the window");
+                Click(Find<Button>("Comentarios"));
+                Check(address == AppInfo.FeedbackAddress, "The feedback is in the bar of the window");
+
+                events.Clear();
+                Find<RadioButton>("Guía").IsChecked = true;
+                Pump();
+                var guide = (GuidePage)window.Page!;
+                var sentence = VisualDescendants(guide).OfType<TextBox>().Single();
+                ScreenPoint At(double x, double y) => sentence.PointToScreen(new Point(x, y)) is var point ? new ScreenPoint((int)point.X, (int)point.Y) : default;
+                Check(guide.IsOverSample(At(20, 15)) && !guide.IsOverSample(At(20, -60)), "Resting the cursor works on the sentence of the guide, and only there");
+                Render(args, $"principal-{theme}-guia", root);
+                Click(Find<CheckBox>("Consultar al detener el cursor"));
+                Check(events.SequenceEqual(["guía True"]) && VisualDescendants(guide).OfType<TextBlock>().Any(block => block.Text.StartsWith("Pruébalo aquí: detén")),
+                    "The guide tells how to try each way to look up");
+                Click(Find<Button>("Abrir mis palabras"));
+                Check(events[^1] == "guía palabras", "The guide opens the words");
+                Click(Find<Button>("Ver el recorrido"));
+                Check(events[^1] == "recorrido", "The guide offers the tour");
+
+                window.Open(MainSection.Home);
+                Find<RadioButton>("Guía").IsChecked = true;
+                Click(Find<RadioButton>("Guía"));
+                var titles = new List<string>();
+                IInputElement? Hit(FrameworkElement element) => root.InputHitTest(element.TranslatePoint(new Point(element.ActualWidth / 2, element.ActualHeight / 2), root));
+                for (var stop = 1; stop <= 7; stop++)
+                {
+                    Pump();
+                    titles.Add(VisualDescendants(root).OfType<TextBlock>().Single(block => block.IsVisible && block.FontSize == 17 && block.FontWeight == FontWeights.SemiBold &&
+                        VisualDescendants(root).OfType<Border>().Any(card => card.Width == 336 && card.IsAncestorOf(block))).Text);
+                    Check(Says($"{stop} / 7"), $"The tour is in its place {stop}");
+                    var note = VisualDescendants(root).OfType<Border>().Single(card => card.Width == 336);
+                    var corner = note.TranslatePoint(new Point(), root);
+                    Check(corner.X >= 0 && corner.Y >= 0 && corner.X + note.ActualWidth <= root.ActualWidth && corner.Y + note.ActualHeight <= root.ActualHeight,
+                        $"Its text is inside of the window ({stop})");
+                    if (stop == 1) Check(window.Section == MainSection.Home && Hit(Find<CheckBox>("Tangerpop")) is Border, "What it explains does not answer yet");
+                    Render(args, $"recorrido-{theme}-{stop}", root);
+                    if (stop < 7) Click(Find<Button>("Siguiente"));
+                }
+
+                Check(titles.Distinct().Count() == 7, $"Each place has its own text (found {string.Join(", ", titles)})");
+                Check(window.Section == MainSection.Guide && VisualDescendants(root).OfType<TextBox>().Single() is var trial &&
+                    Hit(trial) is DependencyObject reached && trial.IsAncestorOf(reached), "The last place is the sentence, which can be tried");
+                Click(Find<Button>("Atrás"));
+                Check(Says("6 / 7"), "The tour can go back");
+                Click(Find<Button>("Siguiente"));
+                Click(Find<Button>("Listo"));
+                Pump();
+                Check(!Says("7 / 7") && window.Section == MainSection.Guide, "The tour ends in the guide");
+                window.Open(MainSection.Home);
+                window.StartTour();
+                Click(Find<Button>("Siguiente"));
+                Click(Find<Button>("Saltar"));
+                Check(!Says("2 / 7") && window.Section == MainSection.Home, "Leaving it early changes nothing");
+                Motion.Simulated = true;
+                window.StartTour();
+                Click(Find<Button>("Siguiente"));
+                Click(Find<Button>("Siguiente"));
+                Wait(700);
+                Check(Says("3 / 7") && VisualDescendants(root).OfType<Border>().Single(card => card.Width == 336).Opacity == 1, "Its animation ends in its place");
+                window.Open(MainSection.Settings);
+                Motion.Simulated = false;
+                Pump();
+                Check(!Says("3 / 7"), "Opening a section ends the tour");
+
+                Find<RadioButton>("Palabras").IsChecked = true;
+                Pump();
+                Check(window.Page is WordsPage { VisibleWords.Count: 12 }, "The words are a section of the window");
+                Render(args, $"principal-{theme}-palabras", root);
+                window.Open(MainSection.Settings);
+                Pump();
+                Check(window.Page is SettingsPage && Find<RadioButton>("Configuración").IsChecked == true, "The settings are a section of the window");
+                Render(args, $"principal-{theme}-configuracion", root);
+                Descendants(root).OfType<RadioButton>().Single(tab => Equals(tab.Content, "Consulta")).IsChecked = true;
+                Toggle((FrameworkElement)window.Page!, "Modo juego");
+                window.Open(MainSection.Home);
+                Check(saved is { GameMode: true }, "Going to another section keeps the last change of the settings");
+                window.Open();
+                Check(window.Section == MainSection.Home, "Opening the window again leaves it where it was");
+                window.Close();
+            }
+        });
+    }
+
+    private static void Toggle(FrameworkElement root, string name)
+    {
+        var box = Descendants(root).OfType<CheckBox>().Single(box => AutomationProperties.GetName(box) == name);
+        box.IsChecked = box.IsChecked != true;
+        box.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+    }
+
+    /// <summary>Without a Chinese voice, the settings open the page of Windows that installs them and notice the new one.</summary>
+    private static void TestMissingVoice(string[] args)
+    {
+        var path = Path.Combine(Path.GetTempPath(), "ChineseView-tests-" + Guid.NewGuid() + ".json");
+        IReadOnlyList<string> voices = [];
+        var page = new SettingsPage(new AppSettings(), new SettingsService(path), [], (_, _) => throw new NotSupportedException(),
+            findVoices: () => Task.FromResult(voices));
+        var window = Open(page, new AppSettings(), MainSection.Settings);
+        FrameworkElement Root() => (FrameworkElement)window.Content;
+        void OpenAudio() => Descendants(Root()).OfType<RadioButton>().Single(tab => Equals(tab.Content, "Audio")).IsChecked = true;
+        Button? Find() => Descendants(Root()).OfType<Button>().SingleOrDefault(button => IsShown(button) && Equals(button.Content, "Añadir una voz en Windows"));
+        OpenAudio();
+        Pump();
+        Render(args, "configuracion-sin-voz", Root());
+        string? opened = null;
+        page.PageRequested += address => opened = address;
+        Find()!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Check(opened == "ms-settings:speech" && window.IsVisible, "A missing voice has a button that opens the page of Windows");
+        void ComeBack() => typeof(Window).GetMethod("OnActivated", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(window, [EventArgs.Empty]);
+        ComeBack();
+        Wait(50);
+        Check(Find() is not null, "The button stays until there is a voice");
+        voices = ["Voz nueva"];
+        ComeBack();
+        Wait(50);
+        Check(Find() is null && Descendants(Root()).OfType<ComboBox>().Any(box => IsShown(box) && box.Items.Cast<object>().Any(item => $"{item}".Contains("Voz nueva"))),
+            "The new voice appears when the user returns");
+        window.Close();
+        if (File.Exists(path)) File.Delete(path);
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "SendMessageW")]
+    private static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr word, IntPtr parameter);
+
+    /// <summary>The messages of Windows are sent here, without touching the keyboard.</summary>
+    private static void TestPopupKeys(HoverPopup popup, Action show, Func<bool> showsExamples)
+    {
+        var keys = (PopupKeyService)typeof(HoverPopup).GetField("_keys", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(popup)!;
+        Check(keys.Taken.Count == 0, "The popup takes no keys where they are not allowed");
+        var handle = new System.Windows.Interop.WindowInteropHelper(popup).Handle;
+        void Press(PopupKey key)
+        {
+            SendMessage(handle, 0x0312, 0x5050 + (int)key, 0);
+            Pump();
+        }
+
+        var (allowed, saved, isSaved) = (popup.KeysAllowed, new List<bool>(), popup.IsSaved);
+        (popup.KeysAllowed, popup.SaveChanged, popup.IsSaved) = (() => true, (_, save) => { saved.Add(save); return null; }, _ => saved.LastOrDefault());
+        try
+        {
+            show();
+            if (keys.Taken.Count < 4)
+            {
+                // Another application may have them, or someone may be writing.
+                Console.WriteLine($"SKIP: the keys of the popup (only {string.Join(", ", keys.Taken)})");
+                return;
+            }
+
+            Press(PopupKey.Examples);
+            Check(showsExamples(), "The 3 shows the examples");
+            Press(PopupKey.Examples);
+            Press(PopupKey.Save);
+            Check(saved.SequenceEqual([true]), "The 2 saves the word");
+            Press(PopupKey.Close);
+            Check(!popup.IsVisible && keys.Taken.Count == 0, "Esc closes the popup and leaves the keys");
+        }
+        finally
+        {
+            keys.Release();
+            (popup.KeysAllowed, popup.SaveChanged, popup.IsSaved) = (allowed, null, isSaved);
+        }
+    }
+
+    private static void TestSearchWindow(IChineseDictionary dictionary, string[] args)
+    {
+        var search = new WordSearch(dictionary, WordDifficultyService.LoadFromAppDirectory());
+        foreach (var theme in new[] { AppTheme.Dark, AppTheme.Light })
+        {
+            var page = new HomePage(new AppSettings { Theme = theme }, search.Find, hit => new WordCard(
+                new SeenWord(hit.Entry.Simplified, hit.Entry.Traditional, 0, default, default, null, IsSaved: false),
+                () => WordReadings.Merge([hit.Entry], [], true), hit.Difficulty, prefersTraditional: false));
+            var chosen = new List<string>();
+            page.WordChosen += (hit, _) => chosen.Add(hit.Entry.Simplified);
+            var window = Open(page, new AppSettings { Theme = theme }, MainSection.Home);
+            Pump();
+            var root = (FrameworkElement)window.Content;
+            Render(args, $"buscador-{theme}-vacio", root);
+            var box = Descendants(root).OfType<TextBox>().Single();
+            var list = Descendants(root).OfType<ListBox>().Single();
+            bool Says(string text) => Descendants(root).OfType<TextBlock>().Any(block => IsShown(block) && block.Text.StartsWith(text));
+            void Write(string text)
+            {
+                box.Text = text;
+                Wait(700);
+            }
+
+            void Press(Key key, bool isPreview = true) => page.RaiseEvent(new KeyEventArgs(new TestKeyboard(key), PresentationSource.FromVisual(window)!, 0, key)
+            {
+                RoutedEvent = isPreview ? Keyboard.PreviewKeyDownEvent : Keyboard.KeyDownEvent
+            });
+
+            Check(Says("Escribe 朋友"), "The search tells what can be written");
+            Write("women");
+            Check(list.Items.Count > 1 && list.Items.Groups?.Count == 2 && !Says("Escribe"), $"The search shows its results (found {list.Items.Count})");
+            Render(args, $"buscador-{theme}-pinyin", root);
+            Press(Key.Enter);
+            Press(Key.Down);
+            Press(Key.Enter);
+            Check(chosen is ["我们", var second] && second != "我们", "The arrows and Enter choose a word");
+            Write("学");
+            Render(args, $"buscador-{theme}-hanzi", root);
+            Write("zzzz");
+            Check(Says("Ninguna palabra coincide"), "The search says when there is nothing");
+            Press(Key.Escape);
+            Wait(500);
+            Check(box.Text.Length == 0 && window.IsVisible && Says("Escribe 朋友"), "Esc cleans the search");
+            Press(Key.Escape, isPreview: false);
+            Check(!window.IsVisible, "Esc closes the window when there is nothing to clean");
+        }
     }
 
     private static void TestShortcuts(string[] args)
@@ -456,19 +866,21 @@ internal static class FunctionalTests
             Check($"{service.Load().GetShortcuts()[HotKeyCommand.Analyze]}" == "Ctrl + Alt + F2" && service.Load().Shortcuts.Count == 1,
                 "Only the valid shortcuts of the file are used");
 
+            File.WriteAllText(path, """{ "shortcuts": { "Analyze": "Ctrl + Shift + E" } }""");
+            var older = service.Load().GetShortcuts();
+            Check($"{older[HotKeyCommand.Analyze]}" == "Ctrl + Shift + E" && $"{older[HotKeyCommand.Search]}" == "Ctrl + Shift + F",
+                "The search takes other keys when the user already gave them to something else");
+
             var taken = Shortcut.Parse("Ctrl + Shift + F5");
-            var window = new SettingsWindow(new AppSettings(), service,
-                unavailableShortcuts: [HotKeyCommand.SelectImage], isShortcutFree: shortcut => shortcut != taken)
-            {
-                WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000, ShowActivated = false
-            };
-            window.Show();
+            var page = new SettingsPage(new AppSettings(), service,
+                unavailableShortcuts: [HotKeyCommand.SelectImage], isShortcutFree: shortcut => shortcut != taken);
+            var window = Open(page, new AppSettings(), MainSection.Settings);
             var choosing = new List<bool>();
             AppSettings? saved = null;
-            window.ChoosingShortcutChanged += choosing.Add;
+            page.ChoosingShortcutChanged += choosing.Add;
             IReadOnlyDictionary<HotKeyCommand, Shortcut>? changed = null;
-            window.ShortcutsChanged += shortcuts => changed = shortcuts;
-            window.SettingsChanged += settings => saved = settings;
+            page.ShortcutsChanged += shortcuts => changed = shortcuts;
+            page.SettingsChanged += settings => saved = settings;
             var root = (FrameworkElement)window.Content;
             Descendants(root).OfType<RadioButton>().Single(tab => Equals(tab.Content, "Atajos")).IsChecked = true;
             Pump();
@@ -478,7 +890,7 @@ internal static class FunctionalTests
             void Press(params Key[] keys)
             {
                 var keyboard = new TestKeyboard(keys);
-                window.RaiseEvent(new KeyEventArgs(keyboard, PresentationSource.FromVisual(window)!, 0, keys[^1])
+                page.RaiseEvent(new KeyEventArgs(keyboard, PresentationSource.FromVisual(window)!, 0, keys[^1])
                 {
                     RoutedEvent = Keyboard.PreviewKeyDownEvent
                 });
@@ -500,7 +912,7 @@ internal static class FunctionalTests
             Check(IsChoosing(look), "It waits while only Ctrl and Shift are pressed");
             Press(Key.LeftCtrl, Key.LeftShift, Key.K);
             Check(Equals(look.Content, "Ctrl + Shift + K") && choosing.SequenceEqual([true, false]) && Says("Guardado."), "The new keys are shown");
-            Check($"{changed?[HotKeyCommand.Analyze]}" == "Ctrl + Shift + K" && saved is null, "They work at once, without the save button");
+            Check($"{changed?[HotKeyCommand.Analyze]}" == "Ctrl + Shift + K" && saved is null, "They work at once");
             Click(Find("Leer una imagen"));
             Press(Key.Escape);
             Check(window.IsVisible && Equals(Find("Leer una imagen").Content, "Ctrl + Shift + O"), "Escape keeps the shortcut, and the window");
@@ -509,7 +921,9 @@ internal static class FunctionalTests
             Check(Equals(look.Content, "Ctrl + Shift + D") && changed!.SequenceEqual(defaults), "The original shortcuts can be restored");
             Click(look);
             Press(Key.LeftCtrl, Key.LeftShift, Key.K);
-            Click(Descendants(root).OfType<Button>().Single(button => Equals(button.Content, "Guardar")));
+            Toggle(root, "Teclas mientras el pop-up está abierto");
+            window.Close();
+            Check(saved?.PopupKeys == false, "The keys of the popup can be turned off");
             Check(saved is not null && $"{saved.GetShortcuts()[HotKeyCommand.Analyze]}" == "Ctrl + Shift + K" &&
                 saved.GetShortcuts().SequenceEqual(service.Load().GetShortcuts()), "Saving keeps the new shortcut");
             UiText.UseShortcuts(saved!.GetShortcuts());
@@ -559,17 +973,14 @@ internal static class FunctionalTests
         {
             var settings = new AppSettings { Theme = theme };
             var saves = 0;
-            var window = new WordsWindow(history, settings, () => saves++, seen => new WordCard(
+            var page = new WordsPage(history, settings, () => saves++, seen => new WordCard(
                 seen, () => WordReadings.Merge(matcher.LookupExact(seen.Simplified)!.Entries, [], true),
                 difficulties.Lookup(seen.Simplified, seen.Traditional), prefersTraditional: false),
-                word => spoken = word, new AnkiConnect(server))
-            {
-                WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000, ShowActivated = false
-            };
-            window.Show();
+                word => spoken = word, new AnkiConnect(server));
+            var window = Open(page, settings, MainSection.Words);
             Pump();
             var root = (FrameworkElement)window.Content;
-            string[] Words() => window.VisibleWords.Select(word => word.Word).ToArray();
+            string[] Words() => page.VisibleWords.Select(word => word.Word).ToArray();
             T Find<T>(string name) where T : DependencyObject => Descendants(root).OfType<T>()
                 .Single(control => AutomationProperties.GetName(control) == name || control is ContentControl { Content: string text } && text == name);
             bool Shows(string text) => VisualDescendants(root).OfType<TextBlock>().Any(block => block.IsVisible &&
@@ -608,7 +1019,7 @@ internal static class FunctionalTests
             Wait(500);
             Find<RadioButton>("Guardadas").IsChecked = true;
             Pump();
-            Check(Words().SequenceEqual(["环境"]) && Shows("Enviar 1 a Anki"), "The saved words have their own section");
+            Check(Words().SequenceEqual(["环境"]) && Shows("1 palabra"), "The saved words have their own section");
             Render(args, $"palabras-guardadas-{theme}", root);
             var star = VisualDescendants(root).OfType<Button>().Single(button => Equals(button.Tag, "Save"));
             star.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, star));
@@ -619,9 +1030,12 @@ internal static class FunctionalTests
             VisualDescendants(root).OfType<Button>().Single(button => AutomationProperties.GetName(button) == "Escuchar").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Check(spoken == "环境", "A word of the list can be heard");
 
-            TestDecks(args, theme, window, history);
+            TestDecks(args, theme, root, page, history);
             var deck = Find<ComboBox>("Mazo de Anki");
-            Check(deck.Text == "Chino" && deck.Items.Contains("HSK"), "The decks of Anki are offered");
+            Find<Button>("Enviar a Anki…").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Pump();
+            Check(deck.IsVisible && deck.Text == "Chino" && deck.Items.Contains("HSK") && Shows("Enviar a Anki: 1 palabra"), "Sending to Anki first asks for one of its decks");
+            Render(args, $"palabras-enviar-{theme}", root);
             deck.Text = "Chino::Repaso";
             // Like a real click, so that the answer returns to this thread.
             window.Dispatcher.Invoke(() => Find<Button>("Enviar 1 a Anki").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)));
@@ -629,7 +1043,33 @@ internal static class FunctionalTests
             while (!Shows("ya están en") && Environment.TickCount64 < limit) Wait(20);
             Check(Shows("ya están en «Chino::Repaso»") && requests.Any(request => request.Contains("importPackage")) &&
                 settings.AnkiDeck == "Chino::Repaso" && saves > 0, "Sending to Anki says where the words went and remembers the deck");
+            Check(!deck.IsVisible, "What was sent does not ask again");
             Render(args, $"palabras-anki-{theme}", root);
+            Find<Button>("Exportar…").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Pump();
+            Check(Shows("Exportar para Anki: 1 palabra") && Shows("archivo .apkg"), "Exporting explains what the file is for");
+            Render(args, $"palabras-exportar-{theme}", root);
+            Find<Button>("Cancelar").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(!Shows("archivo .apkg"), "It can be cancelled");
+            window.Close();
+
+            // A computer without Anki.
+            var alone = new WordsPage(history, new AppSettings { Theme = theme }, () => { }, seen => new WordCard(
+                seen, () => WordReadings.Merge(matcher.LookupExact(seen.Simplified)!.Entries, [], true),
+                difficulties.Lookup(seen.Simplified, seen.Traditional), prefersTraditional: false),
+                null, new AnkiConnect(new WordsTests.Server(_ => "nothing")), _ => false, showSaved: true);
+            window = Open(alone, settings, MainSection.Words);
+            Pump();
+            root = (FrameworkElement)window.Content;
+            Check(alone.VisibleWords.Count == 1, "The page can start with the saved words");
+            Find<Button>("Enviar a Anki…").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Pump();
+            Check(Find<TextBox>("Mazo de Anki").IsVisible && !Find<ComboBox>("Mazo de Anki").IsVisible, "Without the decks of Anki there is no empty list, only a name to write");
+            Render(args, $"palabras-enviar-{theme}-sin-lista", root);
+            window.Dispatcher.Invoke(() => Find<Button>("Enviar 1 a Anki").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)));
+            limit = Environment.TickCount64 + 10000;
+            while (!Shows("No se encontró Anki") && Environment.TickCount64 < limit) Wait(20);
+            Check(Shows("No se encontró Anki") && Shows("Exportar para Anki"), "Without Anki, it offers the file");
             window.Close();
         }
 
@@ -637,13 +1077,9 @@ internal static class FunctionalTests
         UiText.Use("en");
         try
         {
-            var english = new WordsWindow(history, new AppSettings { Theme = AppTheme.Light }, () => { }, seen => new WordCard(
+            var english = Open(new WordsPage(history, new AppSettings { Theme = AppTheme.Light }, () => { }, seen => new WordCard(
                 seen, () => WordReadings.Merge(matcher.LookupExact(seen.Simplified)!.Entries, [], true),
-                difficulties.Lookup(seen.Simplified, seen.Traditional), prefersTraditional: false), null, new AnkiConnect(server))
-            {
-                WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000, ShowActivated = false
-            };
-            english.Show();
+                difficulties.Lookup(seen.Simplified, seen.Traditional), prefersTraditional: false), null, new AnkiConnect(server)), new AppSettings { Theme = AppTheme.Light }, MainSection.Words);
             Pump();
             Check(Descendants((FrameworkElement)english.Content).OfType<ContentControl>().Any(control => Equals(control.Content, "History")),
                 "The list of words is shown in English");
@@ -656,20 +1092,17 @@ internal static class FunctionalTests
         }
 
         using var empty = new WordHistory(Path.Combine(folder, "empty.sqlite3"));
-        var first = new WordsWindow(empty, new AppSettings(), () => { }, _ => throw new NotSupportedException(), null, new AnkiConnect(server))
-        {
-            WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000, ShowActivated = false
-        };
-        first.Show();
+        var firstPage = new WordsPage(empty, new AppSettings(), () => { }, _ => throw new NotSupportedException(), null, new AnkiConnect(server));
+        var first = Open(firstPage, new AppSettings(), MainSection.Words);
         Pump();
-        Check(first.VisibleWords.Count == 0 && Descendants((FrameworkElement)first.Content).OfType<TextBlock>().Any(block => block.Text.StartsWith("Aquí aparecerán")),
+        Check(firstPage.VisibleWords.Count == 0 && Descendants((FrameworkElement)first.Content).OfType<TextBlock>().Any(block => block.Text.StartsWith("Aquí aparecerán")),
             "An empty list explains itself");
         Render(args, "palabras-vacio", (FrameworkElement)first.Content);
         first.Close();
 
         // The star of the popup.
         var saved = false;
-        var popup = new HoverPopup(new AppSettings()) { IsSaved = _ => saved };
+        var popup = new HoverPopup(new AppSettings()) { IsSaved = _ => saved, KeysAllowed = () => false };
         popup.SaveChanged = (entry, save) =>
         {
             saved = save && entry.Simplified == "朋友";
@@ -688,9 +1121,8 @@ internal static class FunctionalTests
         popup.Close();
     });
 
-    private static void TestDecks(string[] args, AppTheme theme, WordsWindow window, WordHistory history)
+    private static void TestDecks(string[] args, AppTheme theme, FrameworkElement root, WordsPage page, WordHistory history)
     {
-        var root = (FrameworkElement)window.Content;
         static void Click(FrameworkElement control) => control.RaiseEvent(new RoutedEventArgs(
             control is MenuItem ? MenuItem.ClickEvent : System.Windows.Controls.Primitives.ButtonBase.ClickEvent, control));
         static string GetText(MenuItem item) => item.Header is TextBlock block ? block.Text : (string)item.Header;
@@ -716,7 +1148,7 @@ internal static class FunctionalTests
         Check(Find<RadioButton>("Todas") is null, "Without decks there is only a button to create one");
         Click(Find<Button>("+ Nuevo mazo")!);
         Write("Viajes_1");
-        Check(history.ReadDecks().SequenceEqual(["Viajes_1"]) && Find<RadioButton>("Viajes_1") is { IsChecked: true } && window.VisibleWords.Count == 0,
+        Check(history.ReadDecks().SequenceEqual(["Viajes_1"]) && Find<RadioButton>("Viajes_1") is { IsChecked: true } && page.VisibleWords.Count == 0,
             "A new deck is created by writing its name, and it is empty");
         Render(args, $"mazos-vacio-{theme}", root);
         Find<RadioButton>("Todas")!.IsChecked = true;
@@ -726,18 +1158,22 @@ internal static class FunctionalTests
         Click(items[1]);
         Write("Naturaleza");
         Check(history.Read().Single(word => word.IsSaved).Deck == "Naturaleza", "A word can go to a deck that is created for it");
-        Check(VisualDescendants(root).OfType<TextBlock>().Any(block => block.IsVisible && block.Text.Contains("Chino › Naturaleza")), "It says where the deck will be in Anki");
         Render(args, $"mazos-{theme}", root);
+        Click(Find<Button>("Enviar a Anki…")!);
+        Pump();
+        Check(VisualDescendants(root).OfType<TextBlock>().Any(block => block.IsVisible && block.Text.Contains("Chino › Naturaleza")), "It says where the deck will be in Anki");
+        Click(Find<Button>("Cancelar")!);
+        Pump();
         items = OpenFolder();
         Check(items.Select(GetText).SequenceEqual(["Naturaleza", "Viajes_1", "Sin mazo", "+ Nuevo mazo"]) && items[0].IsChecked, "The deck of the word is marked");
         Click(items[1]);
         Pump();
         Find<RadioButton>("Viajes_1")!.IsChecked = true;
         Pump();
-        Check(window.VisibleWords.Count == 1, "Choosing a deck shows its words");
+        Check(page.VisibleWords.Count == 1, "Choosing a deck shows its words");
         Click((MenuItem)Find<RadioButton>("Viajes_1")!.ContextMenu!.Items[0]!);
         Write("Viajes");
-        Check(Find<RadioButton>("Viajes") is { IsChecked: true } && window.VisibleWords is [{ Deck: "Viajes" }], "A deck can change its name");
+        Check(Find<RadioButton>("Viajes") is { IsChecked: true } && page.VisibleWords is [{ Deck: "Viajes" }], "A deck can change its name");
         Find<RadioButton>("Naturaleza")!.IsChecked = true;
         Pump();
         Click((MenuItem)Find<RadioButton>("Naturaleza")!.ContextMenu!.Items[1]!);
@@ -771,6 +1207,168 @@ internal static class FunctionalTests
         Wait(9000);
         Check(!alone.IsVisible || alone.IsMouseOver, "The start notice leaves by itself");
         alone.Close();
+    }
+
+    private static void TestTrayMenu()
+    {
+        var events = new List<string>();
+        var menu = new TrayMenu(new AppSettings { EnableLiveText = true }, isPaused: false);
+        menu.OpenRequested += () => events.Add("abrir");
+        menu.PauseChanged += paused => events.Add($"pausa {paused}");
+        menu.LiveTextChanged += isOn => events.Add($"marcas {isOn}");
+        menu.HoverChanged += isOn => events.Add($"cursor {isOn}");
+        menu.SettingsRequested += () => events.Add("configuración");
+        menu.ExitRequested += () => events.Add("salir");
+        var items = menu.Items.OfType<MenuItem>().ToArray();
+        Check(items.Select(item => item.Header).SequenceEqual(
+                ["Abrir Tangerpop", "Pausar", "Marcar el texto chino de la pantalla", "Consultar al detener el cursor", "Configuración", "Salir"]),
+            $"The menu next to the clock is short (found {string.Join(", ", items.Select(item => item.Header))})");
+        Check(items.Select(item => item.IsChecked).SequenceEqual([false, false, true, false, false, false]) &&
+            items.Select(item => item.StaysOpenOnClick).SequenceEqual([false, true, true, true, false, false]), "Its switches tell what is on, and stay in view");
+        foreach (var item in items)
+        {
+            if (item.IsCheckable) item.IsChecked = !item.IsChecked;
+            item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        }
+
+        Check(events.SequenceEqual(["abrir", "pausa True", "marcas False", "cursor True", "configuración", "salir"]),
+            $"Each one does what it says (found {string.Join(", ", events)})");
+        Check(!items[2].IsEnabled && !items[3].IsEnabled && items[1].IsEnabled, "While it is paused, the other switches wait");
+        Check(new TrayMenu(new AppSettings(), isPaused: true).Items.OfType<MenuItem>().Count(item => !item.IsEnabled) == 2, "It opens with the state of the moment");
+    }
+
+    /// <summary>The menu is visible for a moment.</summary>
+    private static void TestTrayMenuOnScreen(string[] args)
+    {
+        foreach (var theme in new[] { AppTheme.Dark, AppTheme.Light })
+        {
+            var menu = new TrayMenu(new AppSettings { Theme = theme }, isPaused: false)
+            {
+                Placement = System.Windows.Controls.Primitives.PlacementMode.AbsolutePoint, HorizontalOffset = 200, VerticalOffset = 200
+            };
+            menu.IsOpen = true;
+            Wait(400);
+            Check(menu.IsOpen && menu.ActualWidth > 280, "The menu next to the clock opens");
+            Check(menu.Items.OfType<MenuItem>().All(item => VisualDescendants(item).OfType<TextBlock>().All(text => NaturalWidth(text) <= text.ActualWidth + 0.5)),
+                "Its texts are whole");
+            Render(args, $"menu-reloj-{theme}", menu);
+            menu.IsOpen = false;
+            Wait(100);
+        }
+    }
+
+    /// <summary>Keeps pictures of the welcome and of the tour while they move, named with their time in milliseconds.</summary>
+    private static void Film(WordMatcher matcher, IChineseDictionary dictionary, string[] args)
+    {
+        var folder = args[Array.IndexOf(args, "--film") + 1];
+        UiText.Use("en");
+        Motion.Simulated = true;
+        // Each picture takes longer than what a smooth video needs.
+        const int slower = 3;
+        Motion.Pace = slower;
+        void Hold(int milliseconds) => Wait(milliseconds * slower);
+        try
+        {
+            var settings = new AppSettings { Theme = AppTheme.Light };
+            DictionaryTests.WithServer((dictionaries, _) =>
+            {
+                var setup = new SetupWindow(settings, dictionaries, () => Task.FromResult(true))
+                {
+                    WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000, ShowActivated = false
+                };
+                var root = (FrameworkElement)setup.Content;
+                var stop = Record("bienvenida", setup, root);
+                setup.Show();
+                Hold(7600);
+                foreach (var name in new[] { "한국어", "Español", "English" })
+                {
+                    VisualDescendants(root).OfType<RadioButton>().Single(card => AutomationProperties.GetName(card) == name).IsChecked = true;
+                    Hold(1300);
+                }
+
+                for (var step = 0; step < 3; step++)
+                {
+                    // Without downloading what it suggests.
+                    var buttons = VisualDescendants(root).OfType<Button>().Where(button => button.IsVisible).ToArray();
+                    (buttons.FirstOrDefault(button => Equals(button.Content, "Continue without downloading")) ?? buttons.Single(button => button.IsDefault))
+                        .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    Hold(1700);
+                }
+
+                stop();
+                setup.Close();
+            });
+
+            var difficulties = WordDifficultyService.LoadFromAppDirectory();
+            WordCard CreateCard(SeenWord word) => new(word, () => WordReadings.Merge(matcher.LookupExact(word.Simplified)!.Entries, [], true),
+                difficulties.Lookup(word.Simplified, word.Traditional), prefersTraditional: false);
+            WordsTests.InFolder(words =>
+            {
+                using var history = new WordHistory(Path.Combine(words, "words.sqlite3"));
+                foreach (var word in new[] { "蝴蝶", "朋友", "环境", "图书馆" })
+                    history.Record(word, dictionary.Find(word)[0].Traditional, null, DateTimeOffset.Now);
+                foreach (var word in new[] { "朋友", "图书馆" }) history.SetSaved(word, dictionary.Find(word)[0].Traditional, true, null, DateTimeOffset.Now);
+                var window = new MainWindow(settings, section => section switch
+                {
+                    MainSection.Words => new WordsPage(history, settings, () => { }, CreateCard),
+                    MainSection.Guide => new GuidePage(settings),
+                    _ => new HomePage(settings, _ => [], _ => throw new NotSupportedException(), history.Read, CreateCard)
+                })
+                {
+                    WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000, ShowActivated = false
+                };
+                var root = (FrameworkElement)window.Content;
+                var stop = Record("recorrido", window, root);
+                window.Open();
+                Hold(900);
+                window.StartTour();
+                for (var step = 0; step < 7; step++)
+                {
+                    Hold(1700);
+                    VisualDescendants(root).OfType<Button>().Single(button => button.IsVisible && button.IsDefault).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                }
+
+                Hold(700);
+                stop();
+                window.Close();
+            });
+        }
+        finally
+        {
+            Motion.Simulated = false;
+            Motion.Pace = 1;
+            UiText.Use("es");
+        }
+
+        Action Record(string name, Window window, FrameworkElement root)
+        {
+            var place = Path.Combine(folder, name);
+            Directory.CreateDirectory(place);
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            var last = -1L;
+            // After the animations and the layout of each frame.
+            EventHandler take = (_, _) =>
+            {
+                if (root.ActualWidth < 1) return;
+                var time = clock.ElapsedMilliseconds / slower;
+                if (time < last + 15) return;
+                last = time;
+                const double scale = 1.5;
+                // Videos need even sizes.
+                var bitmap = new RenderTargetBitmap((int)(root.ActualWidth * scale) / 2 * 2, (int)(root.ActualHeight * scale) / 2 * 2, 96 * scale, 96 * scale, PixelFormats.Pbgra32);
+                var background = new DrawingVisual();
+                using (var drawing = background.RenderOpen())
+                    drawing.DrawRectangle(window.Background, null, new Rect(root.RenderSize));
+                bitmap.Render(background);
+                bitmap.Render(root);
+                var encoder = new JpegBitmapEncoder { QualityLevel = 92 };
+                encoder.Frames.Add(BitmapFrame.Create(bitmap));
+                using var output = File.Create(Path.Combine(place, $"{time:D6}.jpg"));
+                encoder.Save(output);
+            };
+            CompositionTarget.Rendering += take;
+            return () => CompositionTarget.Rendering -= take;
+        }
     }
 
     private static IEnumerable<DependencyObject> VisualDescendants(DependencyObject element)
@@ -834,7 +1432,7 @@ internal static class FunctionalTests
 
     private static void TestHighlight()
     {
-        var popup = new HoverPopup(new AppSettings());
+        var popup = new HoverPopup(new AppSettings()) { KeysAllowed = () => false };
         var far = new ScreenPoint(-20000, -20000);
         var context = new TextContext("朋友", 0, 2);
         var bounds = new[]
@@ -938,6 +1536,175 @@ internal static class FunctionalTests
         window.Close();
     }
 
+    /// <summary>Every window with the colors of a contrast theme, without changing the one of Windows.</summary>
+    private static void TestContrastThemes(
+        WordMatcher matcher, IChineseDictionary dictionary, ExampleSentenceService examples, string[] args)
+    {
+        static Color Parse(string color) => (Color)ColorConverter.ConvertFromString(color)!;
+        // Aquatic and Desert, from Windows 11.
+        foreach (var (name, page, text, link, highlight, highlightText, face, faceText, gray) in new[]
+                 {
+                     ("oscuro", "#202020", "#FFFFFF", "#75E9FC", "#8EE3F0", "#263B50", "#202020", "#FFFFFF", "#A6A6A6"),
+                     ("claro", "#FFFAEF", "#3D3D3D", "#1C5E75", "#903909", "#FFF5E3", "#FFFAEF", "#202020", "#676767")
+                 })
+        {
+            // The standard controls ask the application for the colors of Windows.
+            var resources = Application.Current.Resources;
+            foreach (var (colorKey, brushKey, value) in new[]
+                     {
+                         (SystemColors.WindowColorKey, SystemColors.WindowBrushKey, page), (SystemColors.WindowTextColorKey, SystemColors.WindowTextBrushKey, text),
+                         (SystemColors.HotTrackColorKey, SystemColors.HotTrackBrushKey, link), (SystemColors.HighlightColorKey, SystemColors.HighlightBrushKey, highlight),
+                         (SystemColors.HighlightTextColorKey, SystemColors.HighlightTextBrushKey, highlightText), (SystemColors.ControlColorKey, SystemColors.ControlBrushKey, face),
+                         (SystemColors.ControlTextColorKey, SystemColors.ControlTextBrushKey, faceText), (SystemColors.GrayTextColorKey, SystemColors.GrayTextBrushKey, gray)
+                     })
+            {
+                resources[colorKey] = Parse(value);
+                resources[brushKey] = new SolidColorBrush(Parse(value));
+            }
+
+            try
+            {
+                ContrastTheme.Simulated = new ContrastColors(Parse(page), Parse(text), Parse(link));
+                var readable = new[] { page, text, link, highlight, highlightText, face, faceText, gray }.Select(Parse).ToHashSet();
+                T Place<T>(T window) where T : Window
+                {
+                    (window.WindowStartupLocation, window.Left, window.Top, window.ShowActivated) = (WindowStartupLocation.Manual, -20000, -20000, false);
+                    if (!window.IsVisible) window.Show();
+                    // WPF only takes these controls when Windows has a contrast theme. Inside of
+                    // another dictionary, it does not replace them with the ones of the usual theme.
+                    var controls = new ResourceDictionary();
+                    controls.MergedDictionaries.Add(new ResourceDictionary
+                    {
+                        Source = new Uri("pack://application:,,,/PresentationFramework.Fluent;component/Themes/Fluent.HC.xaml")
+                    });
+                    window.Resources.MergedDictionaries.Add(controls);
+                    Pump();
+                    return window;
+                }
+
+                void Look(string part, FrameworkElement root)
+                {
+                    Pump();
+                    var strange = VisualDescendants(root).OfType<TextBlock>().Where(block => block.IsVisible && block.Text.Length > 0)
+                        .Where(block => block.Foreground is not SolidColorBrush brush || !readable.Contains(brush.Color) ||
+                            block.Inlines.Any(run => run.Foreground is SolidColorBrush own && !readable.Contains(own.Color)))
+                        .Select(block => $"{block.Text} ({block.Foreground})").Distinct().ToArray();
+                    Check(strange.Length == 0, $"The contrast theme colors every text of {part} ({name}): {string.Join(", ", strange)}");
+                    Render(args, $"contraste-{name}-{part}", root);
+                }
+
+                var settings = new AppSettings
+                {
+                    AccentColor = "#8B5CF6", DifficultyColors = DifficultyColorMode.Tone, PopupOpacity = 0.8, PinyinAboveHanzi = true
+                };
+                var popup = new HoverPopup(settings)
+                {
+                    AlternativesProvider = matcher.FindAlternatives, CanPronounce = () => true, KeysAllowed = () => false, ExamplesProvider = word => examples.Find(word, "es")
+                };
+                var sentence = new TextContext("我和朋友学习", 2, 1);
+                popup.ShowResult(new HoverResult(new ScreenPoint(-20000, -20000), "test", "Text", "", "我和朋友学习", "朋", true, sentence),
+                    matcher.Match(sentence, LexicalSelectionMode.StartingAtCharacter), new WordDifficulty(1, 700));
+                var border = (Border)popup.Content;
+                Check(border.Background is SolidColorBrush fill && fill.Color == Parse(page), $"The popup is solid and has the color of the contrast theme ({name})");
+                Look("popup", border);
+                popup.Close();
+
+                var path = Path.Combine(Path.GetTempPath(), "ChineseView-tests-" + Guid.NewGuid() + ".json");
+                try
+                {
+                    var window = Place(Open(new SettingsPage(settings, new SettingsService(path), ["Voz de prueba"],
+                        (_, _) => throw new NotSupportedException(), [HotKeyCommand.SelectImage]), settings, MainSection.Settings));
+                    foreach (var tab in Descendants((FrameworkElement)window.Content).OfType<RadioButton>().Where(tab => tab.GroupName == "Page").ToArray())
+                    {
+                        tab.IsChecked = true;
+                        Look($"configuracion-{tab.Content}", (FrameworkElement)window.Content);
+                    }
+
+                    bool Offers(string label) => Descendants((FrameworkElement)window.Content).OfType<ComboBox>()
+                        .Any(box => AutomationProperties.GetName(box) == label);
+                    Check(!Offers("Tema"), "Colors that would do nothing are not offered");
+                    // Turned off while the window is open.
+                    var contrast = ContrastTheme.Simulated;
+                    ContrastTheme.Simulated = null;
+                    window.RefreshTheme();
+                    Pump();
+                    Check(Offers("Tema") && window.Foreground is SolidColorBrush own && own.Color != contrast!.Value.Text &&
+                        window.Resources.Values.OfType<SolidColorBrush>().Any(), "An open window goes back to the colors of the application");
+                    ContrastTheme.Simulated = contrast;
+                    window.RefreshTheme();
+                    Pump();
+                    Check(!Offers("Tema") && window.Foreground is SolidColorBrush again && again.Color == contrast!.Value.Text &&
+                        !window.Resources.Values.OfType<SolidColorBrush>().Any(), "An open window takes the contrast theme at once");
+                    window.Close();
+                }
+                finally { if (File.Exists(path)) File.Delete(path); }
+
+                var difficulties = WordDifficultyService.LoadFromAppDirectory();
+                WordCard CreateCard(SeenWord word) => new(word, () => WordReadings.Merge(dictionary.Find(word.Simplified), [], true),
+                    difficulties.Lookup(word.Simplified, word.Traditional), prefersTraditional: false);
+                WordsTests.InFolder(folder =>
+                {
+                    using var history = new WordHistory(Path.Combine(folder, "words.sqlite3"));
+                    foreach (var word in new[] { "学习", "朋友", "环境" })
+                        history.Record(word, dictionary.Find(word)[0].Traditional, "我们都应该保护环境。", DateTimeOffset.Now);
+                    history.SetSaved("环境", "環境", true, null, DateTimeOffset.Now);
+                    var window = Place(Open(new WordsPage(history, settings, () => { }, CreateCard, _ => { }), settings, MainSection.Words));
+                    Descendants((FrameworkElement)window.Content).OfType<ListBox>().First().SelectedIndex = 0;
+                    Look("palabras", (FrameworkElement)window.Content);
+                    window.Close();
+                });
+
+                var recent = new[] { "学习", "朋友" }.Select(word =>
+                    new SeenWord(word, dictionary.Find(word)[0].Traditional, 1, DateTimeOffset.Now, DateTimeOffset.Now, null, IsSaved: word == "朋友")).ToArray();
+                var search = Place(Open(new HomePage(settings, new WordSearch(dictionary, difficulties).Find, hit => CreateCard(
+                    new SeenWord(hit.Entry.Simplified, hit.Entry.Traditional, 0, default, default, null, IsSaved: false)), () => recent, CreateCard),
+                    settings, MainSection.Home));
+                Look("principal", (FrameworkElement)search.Content);
+                Descendants((FrameworkElement)search.Content).OfType<TextBox>().Single().Text = "pengyou";
+                Wait(1200);
+                Look("buscador", (FrameworkElement)search.Content);
+                search.Close();
+
+                var guide = Place(Open(new GuidePage(settings), settings, MainSection.Guide));
+                Look("guia", (FrameworkElement)guide.Content);
+                guide.Close();
+
+                DictionaryTests.WithServer((dictionaries, _) =>
+                {
+                    var setup = Place(new SetupWindow(settings, dictionaries));
+                    for (var step = 1; step <= 4; step++)
+                    {
+                        Look($"inicio-{step}", (FrameworkElement)setup.Content);
+                        if (step < 4) Descendants((FrameworkElement)setup.Content).OfType<Button>().Single(button => button.IsDefault)
+                            .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    }
+
+                    setup.Close();
+                });
+
+                var notice = new StartNotice(settings);
+                notice.Show();
+                Wait(400);
+                Look("aviso", (FrameworkElement)notice.Content);
+                notice.Close();
+
+                var strokes = new StrokeOrderWindow("朋友", StrokeOrderService.LoadFromAppDirectory(), settings)
+                {
+                    WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000
+                };
+                strokes.Show();
+                Wait(2500);
+                Look("trazos", (FrameworkElement)strokes.Content);
+                strokes.Close();
+            }
+            finally
+            {
+                ContrastTheme.Simulated = null;
+                resources.Clear();
+            }
+        }
+    }
+
     /// <summary>Chooses English in the settings and looks at every window again.</summary>
     private static void TestLanguageChange(WordMatcher matcher, ExampleSentenceService examples, string[] args)
     {
@@ -946,53 +1713,51 @@ internal static class FunctionalTests
         var match = matcher.Match(context, LexicalSelectionMode.ContainingCharacter)!;
         var popup = new HoverPopup(new AppSettings())
         {
-            CanPronounce = () => true, AlternativesProvider = matcher.FindAlternatives,
+            CanPronounce = () => true, AlternativesProvider = matcher.FindAlternatives, KeysAllowed = () => false,
             ExamplesProvider = word => examples.Find(word, UiText.Code)
         };
         popup.ShowResult(new HoverResult(far, "test", "Text", "", "女朋友", "朋", true, context), match);
         using var tray = new TrayIconService();
-        tray.SetPronunciationAvailable(true, "朋友");
-        var menu = (System.Windows.Forms.ContextMenuStrip)typeof(TrayIconService)
-            .GetField("_menu", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(tray)!;
-        string[] MenuTexts() => menu.Items.OfType<System.Windows.Forms.ToolStripMenuItem>().Select(item => item.Text!).ToArray();
-        Check(MenuTexts().Contains("Salir") && MenuTexts().Contains("Pronunciar \"朋友\""), "The tray menu starts in the current language");
+        Check(tray.Tip.EndsWith("diccionario chino"), "The icon next to the clock starts in the current language");
 
         var path = Path.Combine(Path.GetTempPath(), "ChineseView-tests-" + Guid.NewGuid() + ".json");
         try
         {
-            SettingsWindow Open(AppSettings settings)
+            MainWindow OpenSettings(AppSettings settings)
             {
-                var window = new SettingsWindow(settings, new SettingsService(path), ["Test voice"], (_, _) => throw new NotSupportedException())
-                {
-                    WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000, ShowActivated = false
-                };
-                window.SettingsChanged += saved =>
+                var page = new SettingsPage(settings, new SettingsService(path), ["Test voice"], (_, _) => throw new NotSupportedException());
+                var window = Open(page, settings, MainSection.Settings);
+                page.SettingsChanged += saved =>
                 {
                     UiText.Use(saved.Language);
+                    window.UseSettings(saved);
                     tray.ApplyLanguage();
                     popup.ApplySettings(saved);
                 };
-                window.Show();
                 return window;
             }
 
-            var spanish = (FrameworkElement)Open(new AppSettings()).Content;
+            var changed = OpenSettings(new AppSettings());
+            var spanish = (FrameworkElement)changed.Content;
             var languages = Descendants(spanish).OfType<ComboBox>().Single(c => AutomationProperties.GetName(c) == "Idioma");
             Check(languages.Items.Cast<object>().Select(item => $"{item}").SequenceEqual(["El de Windows", "English", "Español", "Tiếng Việt", "ไทย", "한국어"]),
                 "The settings list the languages by their own name");
             languages.SelectedIndex = 1;
-            Descendants(spanish).OfType<Button>().Single(b => Equals(b.Content, "Guardar")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Wait(300);
             Check(new SettingsService(path).Load().Language == "en" && UiText.Code == "en", "Choosing a language saves it");
-            Check(MenuTexts().Contains("Exit") && MenuTexts().Contains("Pronounce \"朋友\""), "The tray menu changes at once");
+            Check(Descendants((FrameworkElement)changed.Content).OfType<RadioButton>().Count(tab => tab.Content is "Appearance" or "Home") == 2 && changed.IsVisible,
+                "The settings change their language at once");
+            changed.Close();
+            Check(tray.Tip.EndsWith("Chinese dictionary"), "The icon next to the clock changes at once");
 
             var root = (FrameworkElement)popup.Content;
-            foreach (var name in new[] { "Examples", "More" })
-                Descendants(root).OfType<Button>().Single(b => AutomationProperties.GetName(b) == name)
+            foreach (var name in new[] { "Examples", "More", "Other actions…" })
+                Descendants(root).OfType<Button>().Single(b => AutomationProperties.GetName(b) == name || Equals(b.Content, name))
                     .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Render(args, "en-popup", root);
             Check(Descendants(root).OfType<Button>().Any(b => Equals(b.Content, "Copy entry")), "The open popup changes at once");
 
-            var window = Open(new AppSettings { Language = "en", EnableHoverLookup = true, ExcludedApplications = ["game"] });
+            var window = OpenSettings(new AppSettings { Language = "en", EnableHoverLookup = true, ExcludedApplications = ["game"] });
             var english = (FrameworkElement)window.Content;
             foreach (var page in Descendants(english).OfType<RadioButton>().Where(tab => tab.GroupName == "Page"))
             {
@@ -1034,7 +1799,11 @@ internal static class FunctionalTests
         try
         {
             var settings = new AppSettings();
-            var setup = Place(new SetupWindow(settings, dictionaries));
+            var hasVoice = false;
+            var spoken = 0;
+            string? page = null;
+            var setup = Place(new SetupWindow(settings, dictionaries, () => Task.FromResult(hasVoice), _ => spoken++));
+            setup.PageRequested += address => page = address;
             var changes = 0;
             setup.SettingsChanged += () => changes++;
             FrameworkElement Root() => (FrameworkElement)setup.Content;
@@ -1081,6 +1850,9 @@ internal static class FunctionalTests
             Check(Card("Simplificada").IsChecked == true, "Simplified Chinese is suggested");
             Card("Tradicional").IsChecked = true;
             Check(settings is { HanziDisplay: HanziDisplayMode.TraditionalFirst, PrefersTraditional: true, ShowsBothScripts: true }, "The kind of Chinese decides which form goes first");
+            Check(Card("Un solo color").IsChecked == true && settings.DifficultyColors == DifficultyColorMode.None, "The tones have one color at first");
+            Card("Uno por tono").IsChecked = true;
+            Check(settings.DifficultyColors == DifficultyColorMode.Tone, "The welcome offers a color for each tone");
             Render(args, "inicio-es-2", Root());
             Go("Continuar");
             Box("Tiếng Việt").IsChecked = true;
@@ -1093,10 +1865,54 @@ internal static class FunctionalTests
             Check(Shows("Diccionarios listos") && dictionaries.Catalog.All(dictionaries.IsInstalled), "Several dictionaries are installed while the guide is read");
             Render(args, "inicio-es-4", Root());
             Box("Consultar al detener el cursor").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
-            Click(Find("Empezar")!);
-            Check(!setup.IsVisible, "The last step closes the welcome");
+            Check(!settings.AutoPronounce && Find("Añadir una voz en Windows") is null,
+                "Hearing the words is a choice");
+            void ToggleVoice()
+            {
+                var voice = Box("Pronunciar al consultar");
+                voice.IsChecked = voice.IsChecked != true;
+                voice.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                Wait(50);
+            }
 
-            var popup = new HoverPopup(new AppSettings()) { ReadingsProvider = entries => dictionaries.Read(entries, true, "de") };
+            ToggleVoice();
+            Check(settings.AutoPronounce && spoken == 0 && Find("Añadir una voz en Windows") is not null, "Without a voice, it tells how to install one");
+            Render(args, "inicio-es-4-sin-voz", Root());
+            Click(Find("Añadir una voz en Windows")!);
+            Check(page == AppInfo.VoicesAddress, "The welcome opens the page of the voices");
+            hasVoice = true;
+            ToggleVoice();
+            ToggleVoice();
+            Check(settings.AutoPronounce && spoken == 1 && Find("Añadir una voz en Windows") is null, "With a voice, it can be heard at once");
+            Check(!setup.IsFinished, "The welcome has not ended before its last button");
+            Click(Find("Empezar")!);
+            Check(!setup.IsVisible && setup.IsFinished, "The last step closes the welcome");
+
+            Motion.Simulated = true;
+            setup = Place(new SetupWindow(settings, dictionaries));
+            Wait(2400);
+            Check(VisualDescendants(Root()).OfType<RadioButton>().All(card => card.Opacity == 1) && VisualDescendants(Root()).OfType<TextBlock>().Any(block => block is { FontSize: 56, Opacity: 1 }),
+                "The welcome is whole when it stops moving");
+            var rows = VisualDescendants(Root()).OfType<RadioButton>().Select(card => (Place: card.TranslatePoint(new Point(), Root()), Width: card.ActualWidth))
+                .GroupBy(card => Math.Round(card.Place.Y)).ToArray();
+            Check(rows.All(row => Math.Abs(row.Min(card => card.Place.X) + row.Max(card => card.Place.X + card.Width) - Root().ActualWidth) < 2),
+                "The languages are in the middle");
+            Card("ไทย").IsChecked = true;
+            Card("한국어").IsChecked = true;
+            Wait(900);
+            Check(VisualDescendants(Root()).OfType<TextBlock>().Single(block => block.FontSize == 56).Text == "안녕하세요", "The last chosen language wins, also in the middle of a change");
+            Card("Español").IsChecked = true;
+            Go("Continuar");
+            Go("Continuar");
+            Go("Atrás");
+            Wait(700);
+            Check(VisualDescendants(Root()).OfType<TextBlock>().Any(block => block.Text == "¿Qué chino estás aprendiendo?") &&
+                VisualDescendants(Root()).OfType<TextBlock>().All(block => block.Text != "¿En qué idioma quieres las definiciones?"), "Only the last page is left after going fast");
+            Motion.Simulated = false;
+            setup.Close();
+            Check(!setup.IsFinished, "Closing it before is not the end");
+
+            var popup = new HoverPopup(new AppSettings()) { ReadingsProvider = entries => dictionaries.Read(entries, true, "de"), KeysAllowed = () => false };
             var context = new TextContext("朋友", 0, 1);
             popup.ShowResult(new HoverResult(new ScreenPoint(-20000, -20000), "test", "Text", "", "朋友", "朋", true, context),
                 matcher.Match(context, LexicalSelectionMode.ContainingCharacter));
@@ -1108,7 +1924,7 @@ internal static class FunctionalTests
             popup.ApplySettings(new AppSettings());
             texts = Descendants((FrameworkElement)popup.Content).OfType<TextBlock>().Select(block => block.Text).ToArray();
             Check(texts.Contains("friend") && !texts.Contains("English"), "With one language there are no names");
-            popup.ApplySettings(new AppSettings { HanziDisplay = HanziDisplayMode.TraditionalFirst });
+            popup.ApplySettings(new AppSettings { HanziDisplay = HanziDisplayMode.TraditionalFirst, PinyinAboveHanzi = false });
             var library = new TextContext("图书馆", 0, 1);
             popup.ShowResult(new HoverResult(new ScreenPoint(-20000, -20000), "test", "Text", "", "图书馆", "图", true, library),
                 matcher.Match(library, LexicalSelectionMode.ContainingCharacter));
@@ -1116,7 +1932,8 @@ internal static class FunctionalTests
             Check(texts[0] == "圖書館" && texts[1] == "图书馆", "Students of traditional Chinese see it first");
             popup.Close();
 
-            var window = Place(new SettingsWindow(new AppSettings(), new SettingsService(path), dictionaries: dictionaries));
+            var settingsPage = new SettingsPage(new AppSettings(), new SettingsService(path), dictionaries: dictionaries);
+            var window = Open(settingsPage, new AppSettings(), MainSection.Settings);
             var root = (FrameworkElement)window.Content;
             Button Action() => Descendants(root).OfType<Button>().Single(button => AutomationProperties.GetName(button).EndsWith(": Deutsch"));
             Check(Equals(Action().Content, "Eliminar"), "The settings offer to delete an installed dictionary");
@@ -1129,21 +1946,22 @@ internal static class FunctionalTests
             Pump();
             Check(Equals(Action().Content, "Eliminar"), "The settings download it again");
             string? opened = null;
-            window.PageRequested += address => opened = address;
+            settingsPage.PageRequested += address => opened = address;
             Click(Descendants(root).OfType<Button>().Single(button => AutomationProperties.GetName(button) == "Enviar comentarios"));
             Check(opened == AppInfo.FeedbackAddress && window.IsVisible, "The feedback opens its form in the browser");
             Click(Descendants(root).OfType<Button>().Single(button => AutomationProperties.GetName(button) == "Apoyar el proyecto"));
             Check(opened == AppInfo.DonationAddress && window.IsVisible, "Donating opens its page in the browser");
             var notices = false;
-            window.NoticesRequested += () => notices = true;
+            settingsPage.NoticesRequested += () => notices = true;
             Click(Descendants(root).OfType<Button>().Single(button => AutomationProperties.GetName(button) == "Acerca de Tangerpop"));
             Check(notices && File.ReadAllText(AppInfo.NoticesPath).Contains("CFDICT"), "The licenses and credits come with the application");
             Check(Descendants(root).OfType<TextBlock>().Any(block => block.Text.Contains(AppInfo.Version) && block.Text.Contains(AppInfo.Copyright)),
                 "The settings tell the version and the copyright");
             var guide = false;
-            window.GuideRequested += () => guide = true;
+            settingsPage.GuideRequested += () => guide = true;
             Click(Descendants(root).OfType<Button>().Single(button => AutomationProperties.GetName(button) == "Guía de bienvenida"));
-            Check(guide && !window.IsVisible, "The settings can open the welcome again");
+            Check(guide, "The settings can open the welcome again");
+            window.Close();
         }
         finally
         {
@@ -1191,7 +2009,7 @@ internal static class FunctionalTests
         window.Show();
         window.Activate();
         Wait(400);
-        var popup = new HoverPopup(new AppSettings());
+        var popup = new HoverPopup(new AppSettings()) { KeysAllowed = () => false };
         using var ocr = new OcrFallbackService(new ScreenCaptureService(), new WindowsOcrRecognitionService(),
             new PaddleOcrRecognitionService(), new OcrTextContextBuilder());
         try
@@ -1229,6 +2047,32 @@ internal static class FunctionalTests
         finally
         {
             popup.Close();
+            window.Close();
+        }
+    }
+
+    /// <summary>The sentence of the guide, read like the one of any other application. Its window is visible for a moment.</summary>
+    private static void TestSample(WordMatcher matcher)
+    {
+        var page = new GuidePage(new AppSettings());
+        var window = Open(page, new AppSettings(), MainSection.Guide);
+        try
+        {
+            (window.Left, window.Top, window.Topmost) = (60, 60, true);
+            Wait(400);
+            var sentence = VisualDescendants(page).OfType<TextBox>().Single();
+            var character = sentence.GetRectFromCharacterIndex(2);
+            var place = sentence.PointToScreen(new Point(character.X + 10, character.Y + character.Height / 2));
+            var point = new ScreenPoint((int)place.X, (int)place.Y);
+            Check(page.IsOverSample(point), "The sentence of the guide knows where it is");
+            var task = Task.Run(() => new TextExtractionService().ExtractAt(point));
+            while (!task.IsCompleted) { Pump(); Thread.Sleep(10); }
+            var context = task.Result.TextContext;
+            Check(context is not null && matcher.Match(context, LexicalSelectionMode.ContainingCharacter)?.Text == "朋友",
+                $"Resting the cursor on the sentence finds its word (read {context})");
+        }
+        finally
+        {
             window.Close();
         }
     }
@@ -1349,7 +2193,7 @@ internal static class FunctionalTests
             Check(ScreenApplications.FindOpen().All(application => application.Name.Length > 0 && application.Title.Length > 0),
                 "Open applications can be listed");
 
-            var popup = new HoverPopup(new AppSettings());
+            var popup = new HoverPopup(new AppSettings()) { KeysAllowed = () => false };
             var line = reader.Current!.Recognition.Regions.First(r => r.Text.Contains("图书馆")).Bounds;
             var point = new ScreenPoint(screen.X + (int)line.X + 20, screen.Y + (int)line.Y + 10);
             var hit = NativeMethodsForTests.WindowProcessAt(point.X, point.Y);
@@ -1545,6 +2389,28 @@ internal static class FunctionalTests
             Check(order.Count == complete.Regions.Count && complete.Regions.Count >= 10, "Every line is announced when it is read");
             Check(order.Take(3).All(line => Math.Abs(line.Bounds.Y + line.Bounds.Height / 2 - 780) < 250),
                 "The lines next to the cursor are read first");
+        }
+
+        // As in a page in English with a few Chinese words.
+        using (var page = new System.Drawing.Bitmap(1200, 700))
+        {
+            using (var graphics = System.Drawing.Graphics.FromImage(page))
+            using (var font = new System.Drawing.Font("Segoe UI", 14, System.Drawing.GraphicsUnit.Pixel))
+            using (var chinese = new System.Drawing.Font("Microsoft YaHei", 13, System.Drawing.GraphicsUnit.Pixel))
+            {
+                graphics.Clear(System.Drawing.Color.White);
+                for (var row = 0; row < 16; row++)
+                    graphics.DrawString("The settings of this window open from the menu", font, System.Drawing.Brushes.Black, 20, 20 + row * 40);
+                graphics.DrawString("今天天气很好", chinese, System.Drawing.Brushes.Black, 700, 100);
+                graphics.DrawString("The word 朋友 means friend", chinese, System.Drawing.Brushes.Black, 700, 420);
+            }
+
+            var regions = recognizer.RecognizeScreenAsync(page, default).GetAwaiter().GetResult().Regions;
+            var weather = regions.FirstOrDefault(line => line.Text.Contains("今天天气很好"));
+            Check(weather is not null && regions.Any(line => line.Text.Contains("朋友")),
+                $"Small Chinese text is found among many lines in English (read {string.Join(" | ", regions.Select(line => line.Text).Distinct())})");
+            Check(weather is { Bounds: { X: > 690 and < 710, Y: > 90 and < 110, Height: < 30 } },
+                $"And it is where it was drawn ({weather?.Bounds})");
         }
 
         var model = new OcrSelectionModel(result, new CaptureBounds(0, 0, bitmap.Width, bitmap.Height));

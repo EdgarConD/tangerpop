@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.RegularExpressions;
+using ChineseView.Utilities;
 
 namespace ChineseView.Language;
 
@@ -39,6 +40,19 @@ public static partial class PinyinFormatter
                     tone);
             })
             .ToArray();
+    }
+
+    /// <summary>
+    /// The syllable of each character of a word, or nothing for a sign or a letter. It is null when they do not
+    /// match, as in the few words that the dictionary spells in another way.
+    /// </summary>
+    public static IReadOnlyList<Syllable?>? Align(string word, string numericPinyin)
+    {
+        var syllables = GetSyllables(numericPinyin);
+        var characters = word.EnumerateRunes().Select(ChineseDetector.IsHan).ToArray();
+        if (syllables.Count == 0 || characters.Count(isHan => isHan) != syllables.Count) return null;
+        var next = 0;
+        return characters.Select(isHan => isHan ? syllables[next++] : null).ToArray();
     }
 
     private static string FormatSyllable(string rawSyllable, int tone)

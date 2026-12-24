@@ -27,6 +27,7 @@ El proyecto, sus carpetas y sus archivos conservan el nombre original, ChineseVi
 |---|---|
 | `Ctrl + Shift + D` | Consultar la palabra bajo el cursor o cerrar el popup |
 | `Ctrl + Shift + O` | Leer texto de una imagen |
+| `Ctrl + Shift + E` | Buscar una palabra |
 | `Ctrl + Shift + A` | Escuchar la última palabra |
 | `Ctrl + Shift + S` | Configuración |
 | `Ctrl + Shift + Q` | Salir |
@@ -35,9 +36,12 @@ Se cambian en **Configuración → Atajos**. Las letras y los números necesitan
 otras aplicaciones los suyos, como `Ctrl + C`. Si otra aplicación ocupa un atajo, los demás siguen funcionando y
 Configuración indica cuál falta.
 
-Cada vez que se abre, un aviso junto al reloj recuerda que Tangerpop sigue en segundo plano y
-desaparece solo. Abrirlo otra vez muestra el mismo aviso. Desde la bandeja del sistema se puede pausar, iniciar con
-Windows o consultar con dos segundos de espera para volver a colocar el cursor.
+Al abrirlo aparece su ventana. **Inicio** tiene el buscador, tus palabras guardadas, cuántas palabras nuevas llevas en los
+últimos siete días y el botón grande que pausa Tangerpop. Al lado están **Palabras**, la **Guía**, con una oración para
+probar y un recorrido que explica la ventana paso a paso, y **Configuración**. Cerrar la ventana no cierra Tangerpop, que
+sigue junto al reloj: un clic en su icono la vuelve a abrir. Si Windows lo inicia, solo muestra un aviso que desaparece
+solo. El menú del icono permite abrir la ventana, pausar, marcar el texto chino de la pantalla, consultar al detener el
+cursor, ir a la configuración y salir.
 
 ## Consultar una palabra
 
@@ -59,15 +63,19 @@ En `⋯` están:
 - **Caracteres**: pinyin y significado de cada Hanzi. Un clic abre su ficha y la flecha
   vuelve a la palabra anterior.
 - **Fijar**: mantiene el popup abierto aunque muevas el cursor. `Ctrl + Shift + D` lo cierra.
-- **Copiar** y **Copiar ficha**: la palabra sola, o con pinyin y definiciones.
+- **Copiar**: la palabra sola.
 - **Trazos**: animación del orden de los trazos.
-- **Ajustar**: elegir otra coincidencia del diccionario o mover los extremos de la palabra,
-  por ejemplo de `朋友` a `女朋友`. No vuelve a leer la pantalla.
-- **Leer imagen**: igual que `Ctrl + Shift + O`.
+- **Otras acciones…** abre **Copiar ficha**, con pinyin y definiciones; **Leer imagen**, igual que
+  `Ctrl + Shift + O`, y **Ajustar**, para elegir otra coincidencia del diccionario o mover los extremos de la palabra,
+  por ejemplo de `朋友` a `女朋友`, sin volver a leer la pantalla.
 
 La oración se separa en sus palabras más probables según la frecuencia de uso de cada una:
 en `他从马上下来` se obtiene `马上` o `下来`, no `上下`. Los significados de uso común
 aparecen antes que los apellidos y otros nombres propios.
+
+Mientras el popup está abierto, `Esc` lo cierra, `1` escucha, `2` guarda la palabra y `3` muestra los ejemplos. Esas
+teclas vuelven a su aplicación en cuanto escribes otra, a los 15 segundos y siempre que una aplicación ocupa toda la pantalla. Si el popup
+apareció solo, los números esperan a que el cursor esté dentro. Se apagan en **Configuración → Atajos**.
 
 Con `Ctrl + Shift + D` sobre texto inglés se hace la búsqueda inversa en las definiciones de CC-CEDICT, con
 expresiones de hasta cuatro palabras: `happy` puede producir `高兴`.
@@ -76,9 +84,20 @@ En **Configuración → Consulta** se puede activar la consulta al detener el cu
 el atajo. No repite consultas en una posición inmóvil ni muestra avisos cuando no encuentra
 nada, solo responde a texto chino, y se suspende con el popup fijado o con un botón del ratón o un modificador presionado.
 
+## Buscar una palabra
+
+El buscador de **Inicio**, que también se abre con `Ctrl + Shift + E`, es para lo que no está en la pantalla. Acepta:
+
+- Hanzi, en cualquiera de las dos escrituras. Una frase entera se separa en sus palabras.
+- Pinyin sin tonos (`pengyou`), con números (`peng2 you`) o con marcas (`péngyou`). `v` vale por `ü`, y el apóstrofo
+  separa sílabas: `xi'an` no es `xian`.
+- Inglés. Lo que puede ser las dos cosas, como `women`, se busca de las dos formas.
+
+Las flechas eligen un resultado y `Enter`, o un clic, abre su popup al lado.
+
 ## Mis palabras
 
-En la bandeja, **Mis palabras** abre la lista de lo que has consultado, de lo más reciente a lo más
+La sección **Palabras** tiene la lista de lo que has consultado, de lo más reciente a lo más
 antiguo, con el pinyin, el significado, el nivel HSK, la frecuencia de uso, cuántas veces consultaste
 cada palabra y la oración donde estaba. Se puede buscar por Hanzi, pinyin sin tonos o significado,
 filtrar por nivel y ordenar. **Guardadas** reúne las que marcaste con la estrella.
@@ -99,7 +118,7 @@ su nombre. Al borrarlo, sus palabras siguen guardadas.
 
 ### Llevarlas a Anki
 
-Escribe el nombre del mazo de Anki y pulsa **Enviar a Anki**: van las palabras seleccionadas o, si no hay, todas
+Pulsa **Enviar a Anki** y elige o escribe el mazo: van las palabras seleccionadas o, si no hay, todas
 las que muestra la lista. Tus mazos llegan dentro de ese: las palabras de «Viajes» van a
 `Chino::Viajes`. Cada tarjeta lleva delante la palabra y su oración, y
 detrás el pinyin, los significados y el nivel, que también va como etiqueta.
@@ -107,7 +126,7 @@ detrás el pinyin, los significados y el nivel, que también va como etiqueta.
 - Con Anki instalado se abre su ventana para importar. Si además está abierto y tiene el complemento
   [AnkiConnect](https://ankiweb.net/shared/info/2055492159), las palabras entran sin preguntar y se
   puede elegir entre los mazos que ya existen.
-- Sin Anki en este equipo, **Guardar archivo** crea un `.apkg` que se abre en Anki en otro ordenador o en
+- Sin Anki en este equipo, **Exportar** crea un `.apkg` que se abre en Anki en otro ordenador o en
   el móvil.
 - Anki reconoce las palabras que ya tiene: no las repite ni cambia lo que hayas editado en ellas.
 - Si mueves a otro mazo una palabra que ya está en Anki, su tarjeta se mueve al volver a enviarla. Eso
@@ -120,6 +139,8 @@ chino, también dentro de imágenes y videos en pausa. Los clics llegan con norm
 aplicación de abajo.
 
 - Para seleccionar texto, mantén `Ctrl` y arrastra sobre él. Sin soltar `Ctrl`, `C` lo copia.
+- **Qué marcar** permite dejar solo tus palabras guardadas, o también las que están por encima de tu nivel HSK. Sin
+  la marca, una palabra se sigue pudiendo consultar.
 - Se activa o desactiva en **Configuración → Consulta** o en el menú de la bandeja; pausar
   Tangerpop también lo detiene.
 - Con el **modo juego**, no hay marcas ni consultas automáticas mientras una aplicación ocupa
@@ -146,12 +167,16 @@ solo existen en memoria y nada se envía a internet.
 
 ## Configuración
 
-Está repartida en páginas: General, Consulta, Apariencia, Definiciones, Audio y Atajos. En
+Está repartida en páginas: General, Consulta, Apariencia, Definiciones, Audio y Atajos. Cada cambio se aplica y se
+guarda al momento. En
 **Apariencia**, la vista previa usa el popup real y cambia al instante. Se puede elegir la fuente china
 entre las instaladas en Windows, su tamaño, la escritura simplificada, la tradicional o ambas y cuál va primero, el
-formato del pinyin, el color de la palabra (tono, nivel HSK 3.0 o frecuencia), el tema, el
-acento, el ancho, la opacidad y la voz. Las opciones de lectura de imágenes están en
+formato del pinyin y si va encima de cada carácter, el color de la palabra (tono, nivel HSK 3.0 o frecuencia), el tema, el
+acento, el ancho, la opacidad y la voz. Con un tema de contraste de Windows, todas las ventanas usan sus colores. Las opciones de lectura de imágenes están en
 **Consulta → Avanzado**. Las preferencias se guardan en `%LocalAppData%\ChineseView\settings.json`.
+
+Si Windows no tiene una voz china, **Audio** muestra un botón que abre su página para añadirla. Al volver, Tangerpop la
+encuentra sola.
 
 En el primer inicio, CC-CEDICT se importa a una base SQLite local en
 `%LocalAppData%\ChineseView\dictionary.sqlite3`; mientras tanto hay un vocabulario reducido.
@@ -164,8 +189,10 @@ Las fuentes y sus licencias están en [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOT
 ## Bienvenida
 
 En el primer inicio, cuatro pasos preguntan el idioma, el tipo de chino (la escritura elegida aparece
-primero en el popup) y los diccionarios, y enseñan los atajos con una frase de prueba. Las descargas
-siguen mientras se lee la guía. Se vuelve a abrir en **Configuración → Guía de bienvenida**.
+primero en el popup), si cada tono lleva su color y los diccionarios, y enseñan los atajos con una frase de prueba. El
+último también pregunta si pronunciar cada palabra, y ayuda a instalar una voz china si falta. Las descargas siguen
+mientras tanto. Al terminar, un recorrido explica la ventana principal; se repite con **Guía**. La bienvenida se vuelve a
+abrir en **Configuración → Guía de bienvenida**.
 
 ## Idiomas de la interfaz
 

@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using ChineseView.Models;
+using ChineseView.Utilities;
 using Sdcb.SimdPaddleOCR;
 
 namespace ChineseView.Services;
@@ -9,7 +10,7 @@ namespace ChineseView.Services;
 /// <summary>
 /// Reads screen images line by line and remembers every line by its pixels. Finding
 /// lines is cheap and reading them is not, so text that only moved, as when a page
-/// scrolls, is never read twice.
+/// scrolls, is never read twice, and a small model looks for Chinese in each line first.
 /// </summary>
 public sealed class ScreenLineRecognizer
 {
@@ -17,18 +18,24 @@ public sealed class ScreenLineRecognizer
     private const int MaximumRememberedLines = 4000;
     private const int MaximumWorkers = 2;
     private const double MaximumSlope = 0.03d;
+    // After this many Chinese lines in a row, asking first costs more than it saves.
+    private const int ManyChineseLines = 8;
     private static readonly PaddleOcrRunOptions RunOptions = new() { ReturnCtcAlignment = true };
     private readonly ConcurrentDictionary<LineKey, LineText> _knownLines = new();
+    private int _chineseInARow;
 
     /// <summary>Lines that had to be read because their pixels were new.</summary>
     public int LinesRead { get; private set; }
 
     /// <summary>Reads packed 24-bit BGR pixels. The engine can be another one each time.</summary>
+    /// <param name="quick">
+    /// A small and less exact engine. The lines where it sees no Chinese are not read again.
+    /// </param>
     /// <param name="pixels">It can be longer than the image.</param>
     /// <param name="focus">Where the lines are wanted first, in pixels of the image.</param>
     /// <param name="lineRead">Receives each line as soon as it is read, from several threads.</param>
     public OcrRecognitionResult Read(
-        PaddleOcrAll engine, byte[] pixels, int width, int height, int stride, CancellationToken cancellation,
+        PaddleOcrAll engine, PaddleOcrAll quick, byte[] pixels, int width, int height, int stride, CancellationToken cancellation,
         OcrPoint? focus = null, Action<OcrTextRegion>? lineRead = null)
     {
         var boxes = engine.Detector.Detect(
@@ -52,7 +59,7 @@ public sealed class ScreenLineRecognizer
             if (!_knownLines.TryGetValue(key.Value, out var text))
             {
                 text = IsHorizontal(box)
-                    ? ReadHorizontal(engine, line, area.Width, area.Height, stride)
+                    ? ReadHorizontal(engine, quick, line, area.Width, area.Height, stride)
                     : ReadTurned(engine, line, area.Width, area.Height, stride);
                 Interlocked.Increment(ref read);
                 _knownLines[key.Value] = text;
@@ -79,13 +86,35 @@ public sealed class ScreenLineRecognizer
     }
 
     /// <summary>The first use of each part is the slowest. This one gets it over with, on an image without text.</summary>
-    public static void WarmUp(PaddleOcrAll engine)
+    public static void WarmUp(PaddleOcrAll engine, PaddleOcrAll quick)
     {
         const int Width = 320, Height = 48, Stride = Width * BytesPerPixel;
         var pixels = new byte[Stride * Height];
         engine.Detector.Detect(pixels, Width, Height, Stride, ImagePixelFormat.Bgr24);
+        ReadHorizontal(quick, pixels, Width, Height, Stride);
         ReadHorizontal(engine, pixels, Width, Height, Stride);
     }
+
+    private LineText ReadHorizontal(
+        PaddleOcrAll engine, PaddleOcrAll quick, ReadOnlySpan<byte> pixels, int width, int height, int stride)
+    {
+        if (Volatile.Read(ref _chineseInARow) < ManyChineseLines)
+        {
+            var guess = ReadHorizontal(quick, pixels, width, height, stride);
+            if (!HasChinese(guess))
+            {
+                Volatile.Write(ref _chineseInARow, 0);
+                return guess;
+            }
+        }
+
+        var text = ReadHorizontal(engine, pixels, width, height, stride);
+        if (HasChinese(text)) Interlocked.Increment(ref _chineseInARow);
+        else Volatile.Write(ref _chineseInARow, 0);
+        return text;
+    }
+
+    private static bool HasChinese(LineText line) => line.Text.EnumerateRunes().Any(ChineseDetector.IsHan);
 
     private static double GetDistance(PaddleOcrDetectionBox box, OcrPoint point)
     {

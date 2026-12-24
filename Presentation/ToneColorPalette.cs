@@ -6,7 +6,9 @@ namespace ChineseView.Presentation;
 /// <summary>Colors of the tones. Each set can be read on the backgrounds of its themes.</summary>
 internal static class ToneColorPalette
 {
-    internal static Color GetColor(int tone, AppTheme theme) => theme == AppTheme.Dark
+    internal static Color GetColor(int tone, AppTheme theme) => ContrastTheme.Current is { } contrast
+        ? contrast.Text
+        : theme == AppTheme.Dark
         ? tone switch
         {
             1 => Color.FromRgb(255, 156, 156),

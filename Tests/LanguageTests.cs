@@ -46,7 +46,7 @@ internal static class LanguageTests
         check(Choose(null, "es-MX") == "es", "Spanish of any country uses the Spanish file");
         check(Choose(null, "en-GB") == "en", "English Windows uses English");
         check(Choose(null, "fi-FI") == "en", "A Windows language without a file uses English");
-        check(Choose("en", "es-ES") == "en" && UiText.Get("settings.save") == "Save", "The chosen language wins over Windows");
+        check(Choose("en", "es-ES") == "en" && UiText.Get("common.settings") == "Settings", "The chosen language wins over Windows");
         check(Choose("xx", "es-ES") == "es", "A chosen language whose file is gone follows Windows");
         check(Choose("..\\es", "en-US") == "en", "Only the files of the folder can be chosen");
         check(UiText.Get("no.existe") == "no.existe", "An unknown text does not stop the application");

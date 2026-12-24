@@ -118,7 +118,7 @@ internal sealed class DictionaryPanel : StackPanel
             var installed = _dictionaries.IsInstalled(package);
             var progress = _dictionaries.GetProgress(package);
             var error = _dictionaries.GetError(package);
-            row.Status.Foreground = error is null ? _mutedBrush : Brushes.IndianRed;
+            row.Status.Foreground = error is null ? _mutedBrush : PopupPalette.WarningBrush;
             row.Status.Text = error ?? progress switch
             {
                 >= 1 => UiText.Get("dictionaries.preparing"),

@@ -57,6 +57,8 @@ internal static class Program
         {
             ShutdownMode = ShutdownMode.OnExplicitShutdown
         };
+        // What is waited for before the application runs also has to come back to this thread.
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(application.Dispatcher));
         // The windows are small and rarely change. Drawing them with the graphics card
         // would take some 80 MB of its buffers all the time.
         System.Windows.Media.RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;
@@ -96,24 +98,31 @@ internal static class Program
         var hoverTimer = new DispatcherTimer(DispatcherPriority.Background)
         {
             // It only runs while looking up without the shortcut is on.
-            Interval = TimeSpan.FromMilliseconds(100)
+            Interval = TimeSpan.FromMilliseconds(50)
         };
         ScreenPoint? automaticPosition = null;
-        SettingsWindow? settingsWindow = null;
-        WordsWindow? wordsWindow = null;
+        IDisposable? contrastWatch = null;
+        MainWindow? mainWindow = null;
+        // The reader asks from its own thread.
+        var isMainWindowActive = false;
+        var wordSearch = new WordSearch(InMemoryChineseDictionary.CreateDefault(), difficultyService);
         StartNotice? startNotice = null;
         SetupWindow? setupWindow = null;
         StrokeOrderWindow? strokeOrderWindow = null;
         OcrSelectionOverlay? ocrSelectionOverlay = null;
-        CancellationTokenSource? trayAnalysisDelay = null;
+        CancellationTokenSource? imageDelay = null;
+        TrayMenu? trayMenu = null;
         string? lastPronunciationText = null;
         var isPaused = false;
+        // Closing the window for the first time says that the application goes on.
+        var staysInBackgroundIsKnown = false;
         var hasInteracted = false;
         LiveTextOverlay? liveTextOverlay = null;
+        var wordMarks = new WordMarks(difficultyService, NativeMethods.ToSimplified);
         using var liveTextReader = new LiveTextReader(
             paddleOcr,
             () => currentSettings.EnableLiveText && !isPaused && !_isShuttingDown &&
-                ocrSelectionOverlay is null && settingsWindow is null && setupWindow is null && !IsGameModeActive(),
+                ocrSelectionOverlay is null && !isMainWindowActive && setupWindow is null && !IsGameModeActive(),
             () => GetStatusPosition(mouseService),
             IsExcluded);
         bool IsGameModeActive() => currentSettings.GameMode && ScreenApplications.IsFullScreenActive();
@@ -125,9 +134,6 @@ internal static class Program
             using var hotKeys = new GlobalHotKeyService(popupHandle);
             using var trayIcon = new TrayIconService();
             ApplyShortcuts();
-            trayIcon.SetStartWithWindowsEnabled(currentSettings.StartWithWindows);
-            trayIcon.SetLiveTextEnabled(currentSettings.EnableLiveText);
-            trayIcon.SetPronunciationAvailable(false);
             if (!string.IsNullOrWhiteSpace(settingsLoadError))
             {
                 trayIcon.ShowNotification(
@@ -157,7 +163,6 @@ internal static class Program
             {
                 var shortcuts = currentSettings.GetShortcuts();
                 hotKeys.Apply(shortcuts);
-                trayIcon.ApplyShortcuts(shortcuts);
                 UiText.UseShortcuts(shortcuts);
             }
 
@@ -185,6 +190,9 @@ internal static class Program
                 }
             }
 
+            // When Windows ends the session, WPF closes the windows by itself.
+            application.SessionEnding += (_, _) => _isShuttingDown = true;
+
             void ShutdownApplication()
             {
                 if (_isShuttingDown)
@@ -194,15 +202,14 @@ internal static class Program
 
                 _isShuttingDown = true;
                 hoverTimer.Stop();
-                CancelTrayAnalysisDelay();
+                CancelImageDelay();
                 _analysisCancellation?.Cancel();
                 popup.HideForCapture();
                 ocrSelectionOverlay?.Close();
                 liveTextOverlay?.Close();
                 speechService.Stop();
-                settingsWindow?.Close();
+                mainWindow?.Close();
                 setupWindow?.Close();
-                wordsWindow?.Close();
                 startNotice?.Close();
                 strokeOrderWindow?.Close();
                 application.Shutdown();
@@ -300,6 +307,7 @@ internal static class Program
                 (sentence.Contains(entry.Simplified, StringComparison.Ordinal) ||
                  sentence.Contains(entry.Traditional, StringComparison.Ordinal)) ? sentence : null;
 
+            popup.KeysAllowed = () => !ScreenApplications.IsFullScreenActive();
             popup.CanPronounce = () => speechService.IsAvailable;
             popup.PronounceRequested += () => _ = PronounceAsync(showError: false);
 
@@ -309,14 +317,15 @@ internal static class Program
                 RememberWord(wordMatch);
             };
 
-            void OpenSettings()
+            void OpenMainWindow(MainSection? section = null)
             {
                 hoverTracker.Suppress(GetStatusPosition(mouseService), Environment.TickCount64);
                 hasInteracted = true;
-                CancelTrayAnalysisDelay();
+                CancelImageDelay();
                 _analysisCancellation?.Cancel();
                 ocrSelectionOverlay?.Close();
                 popup.HideForCapture();
+                startNotice?.Close();
 
                 if (setupWindow is not null)
                 {
@@ -325,18 +334,40 @@ internal static class Program
                     return;
                 }
 
-                if (settingsWindow is { IsVisible: true })
+                if (mainWindow is null)
                 {
-                    if (settingsWindow.WindowState == WindowState.Minimized)
+                    mainWindow = new MainWindow(currentSettings, CreatePage, hasWords: wordHistory is not null);
+                    mainWindow.Activated += (_, _) => isMainWindowActive = true;
+                    mainWindow.Deactivated += (_, _) => isMainWindowActive = false;
+                    mainWindow.SectionChanged += popup.HideForCapture;
+                    mainWindow.PageRequested += OpenPage;
+                    // Before a word that is chosen shows it again.
+                    mainWindow.PreviewMouseDown += (_, _) => popup.HideForCapture();
+                    mainWindow.Closed += (_, _) =>
                     {
-                        settingsWindow.WindowState = WindowState.Normal;
-                    }
-
-                    settingsWindow.Activate();
-                    return;
+                        mainWindow = null;
+                        isMainWindowActive = false;
+                        popup.HideForCapture();
+                        if (staysInBackgroundIsKnown) return;
+                        staysInBackgroundIsKnown = true;
+                        ShowStartNotice();
+                    };
                 }
 
-                var newSettingsWindow = new SettingsWindow(
+                mainWindow.Open(section);
+            }
+
+            AppPage CreatePage(MainSection section) => section switch
+            {
+                MainSection.Words => CreateWordsPage(),
+                MainSection.Guide => CreateGuidePage(),
+                MainSection.Settings => CreateSettingsPage(),
+                _ => CreateHomePage()
+            };
+
+            SettingsPage CreateSettingsPage()
+            {
+                var page = new SettingsPage(
                     currentSettings,
                     settingsService,
                     speechService.AvailableVoices,
@@ -346,105 +377,181 @@ internal static class Program
                         voiceName),
                     hotKeys.Unavailable,
                     hotKeys.IsFree,
-                    optionalDictionaries);
-                settingsWindow = newSettingsWindow;
-                var openedWithWindows = currentSettings.StartWithWindows;
-                newSettingsWindow.SettingsChanged += updatedSettings =>
+                    optionalDictionaries,
+                    speechService.RefreshAsync);
+                var shown = currentSettings.Clone();
+                page.SettingsChanged += updatedSettings =>
                 {
-                    // These change in other places, maybe while this window was open.
+                    // These also change in other places, maybe while this window is open.
                     var previous = currentSettings;
-                    var updatedWithWindows = updatedSettings.StartWithWindows;
+                    var chosen = updatedSettings.Clone();
                     currentSettings = updatedSettings;
                     currentSettings.StartWithWindows = previous.StartWithWindows;
                     currentSettings.KeepHistory = previous.KeepHistory;
                     currentSettings.AnkiDeck = previous.AnkiDeck;
-                    settingsService.TrySave(currentSettings, out _);
-                    if (updatedWithWindows != openedWithWindows) SetStartWithWindows(updatedWithWindows);
-                    openedWithWindows = updatedWithWindows;
-                    // It is written in the old language and colors.
-                    wordsWindow?.Close();
-
+                    if (chosen.EnableLiveText == shown.EnableLiveText) currentSettings.EnableLiveText = previous.EnableLiveText;
+                    if (chosen.EnableHoverLookup == shown.EnableHoverLookup) currentSettings.EnableHoverLookup = previous.EnableHoverLookup;
+                    if (currentSettings.StartWithWindows != chosen.StartWithWindows || currentSettings.KeepHistory != chosen.KeepHistory ||
+                        currentSettings.AnkiDeck != chosen.AnkiDeck || currentSettings.EnableLiveText != chosen.EnableLiveText ||
+                        currentSettings.EnableHoverLookup != chosen.EnableHoverLookup)
+                        settingsService.TrySave(currentSettings, out _);
+                    if (chosen.StartWithWindows != shown.StartWithWindows) SetStartWithWindows(chosen.StartWithWindows);
+                    shown = chosen;
                     UiText.Use(currentSettings.Language);
                     trayIcon.ApplyLanguage();
+                    if ((previous.Language, previous.Theme, previous.AccentColor) != (chosen.Language, chosen.Theme, chosen.AccentColor))
+                        mainWindow?.UseSettings(currentSettings);
                     popup.ApplySettings(currentSettings);
                     hoverTimer.IsEnabled = currentSettings.EnableHoverLookup;
                     liveTextOverlay?.ApplySettings(currentSettings);
-                    trayIcon.SetLiveTextEnabled(currentSettings.EnableLiveText);
+                    RefreshMarks();
                 };
-                newSettingsWindow.ReopenRequested += () =>
-                {
-                    newSettingsWindow.Close();
-                    OpenSettings();
-                };
-                newSettingsWindow.ShortcutsChanged += shortcuts =>
+                page.ShortcutsChanged += shortcuts =>
                 {
                     foreach (var (command, shortcut) in shortcuts) currentSettings.SetShortcut(command, shortcut);
                     settingsService.TrySave(currentSettings, out _);
                     ApplyShortcuts();
                     popup.ApplySettings(currentSettings);
                 };
-                newSettingsWindow.ChoosingShortcutChanged += choosing =>
+                page.ChoosingShortcutChanged += choosing =>
                 {
                     if (choosing) hotKeys.Suspend();
                     else hotKeys.Resume();
                 };
-                newSettingsWindow.WordsRequested += OpenWords;
-                newSettingsWindow.GuideRequested += OpenSetup;
+                page.GuideRequested += () =>
+                {
+                    // Closing keeps the last changes, which the guide has to know.
+                    staysInBackgroundIsKnown = true;
+                    mainWindow?.Close();
+                    OpenSetup();
+                };
                 // Windows may have no program for Markdown files.
-                newSettingsWindow.NoticesRequested += () =>
+                page.NoticesRequested += () =>
                 {
                     using var process = Process.Start("notepad.exe", [AppInfo.NoticesPath]);
                 };
-                newSettingsWindow.PageRequested += address =>
-                {
-                    try
-                    {
-                        using var process = Process.Start(new ProcessStartInfo(address) { UseShellExecute = true });
-                    }
-                    catch (Win32Exception)
-                    {
-                        trayIcon.ShowNotification(
-                            AppInfo.Name, UiText.Get("settings.link.failed", address), System.Windows.Forms.ToolTipIcon.Warning);
-                    }
-                };
-                newSettingsWindow.Closed += (_, _) =>
-                {
-                    if (ReferenceEquals(settingsWindow, newSettingsWindow))
-                    {
-                        settingsWindow = null;
-                    }
-                };
-                newSettingsWindow.Show();
-                newSettingsWindow.Activate();
+                page.PageRequested += OpenPage;
+                return page;
             }
 
-            void OpenWords()
+            void OpenPage(string address)
             {
-                hasInteracted = true;
-                popup.HideForCapture();
-                if (wordHistory is null) return;
-                if (wordsWindow is not null)
+                try
                 {
-                    if (wordsWindow.WindowState == WindowState.Minimized) wordsWindow.WindowState = WindowState.Normal;
-                    wordsWindow.Activate();
-                    return;
+                    using var process = Process.Start(new ProcessStartInfo(address) { UseShellExecute = true });
                 }
+                catch (Win32Exception)
+                {
+                    trayIcon.ShowNotification(
+                        AppInfo.Name, UiText.Get("settings.link.failed", address), System.Windows.Forms.ToolTipIcon.Warning);
+                }
+            }
 
-                wordsWindow = new WordsWindow(
-                    wordHistory,
+            GuidePage CreateGuidePage()
+            {
+                var page = new GuidePage(currentSettings, hasWords: wordHistory is not null);
+                page.HoverChanged += SetHoverLookup;
+                page.WordsRequested += () => OpenMainWindow(MainSection.Words);
+                page.TourRequested += () => mainWindow?.StartTour();
+                return page;
+            }
+
+            // Its own windows are not looked up, except for the sentence that is there to try it.
+            bool IsOverSample(ScreenPoint point) =>
+                setupWindow?.IsOverSample(point) == true || (mainWindow?.Page as GuidePage)?.IsOverSample(point) == true;
+
+            WordsPage CreateWordsPage() => new(
+                wordHistory!,
+                currentSettings,
+                () => settingsService.TrySave(currentSettings, out _),
+                CreateCard,
+                speechService.IsAvailable
+                    ? word => _ = speechService.SpeakAsync(word, currentSettings.SpeechRate, currentSettings.SpeechVoiceName)
+                    : null,
+                showSaved: ReadWords().Any(word => word.IsSaved));
+
+            HomePage CreateHomePage()
+            {
+                var page = new HomePage(
                     currentSettings,
-                    () => settingsService.TrySave(currentSettings, out _),
-                    word => new WordCard(
-                        word,
-                        () => ReadMeanings(word),
-                        difficultyService.Lookup(word.Simplified, word.Traditional),
+                    query => wordSearch.Find(query),
+                    hit => new WordCard(
+                        new SeenWord(hit.Entry.Simplified, hit.Entry.Traditional, 0, default, default, null, IsSaved: false),
+                        () => optionalDictionaries.Read([hit.Entry], currentSettings.ShowEnglishToo, UiText.Code),
+                        hit.Difficulty,
                         currentSettings.PrefersTraditional),
-                    speechService.IsAvailable
-                        ? word => _ = speechService.SpeakAsync(word, currentSettings.SpeechRate, currentSettings.SpeechVoiceName)
-                        : null);
-                wordsWindow.Closed += (_, _) => wordsWindow = null;
-                wordsWindow.Show();
-                wordsWindow.Activate();
+                    wordHistory is null ? null : ReadWords,
+                    CreateCard,
+                    isPaused);
+                page.QueryChanged += popup.HideForCapture;
+                page.WordChosen += ShowFoundWord;
+                page.SeenWordChosen += (word, point) =>
+                {
+                    if (wordMatcher.LookupExact(word.Simplified) is not { } match) return;
+                    var entry = match.Entries.FirstOrDefault(entry => entry.Traditional == word.Traditional) ?? match.Entry;
+                    ShowFoundWord(new WordSearchHit(entry, difficultyService.Lookup(word.Simplified, word.Traditional)), point);
+                };
+                page.PauseChanged += paused => SetPaused(paused);
+                page.HoverChanged += SetHoverLookup;
+                page.LiveTextChanged += SetLiveText;
+                page.ImageRequested += () =>
+                {
+                    // The window would cover the image.
+                    mainWindow!.WindowState = WindowState.Minimized;
+                    _ = RequestImageAsync();
+                };
+                page.WordsRequested += () => OpenMainWindow(MainSection.Words);
+                return page;
+            }
+
+            WordCard CreateCard(SeenWord word) => new(
+                word,
+                () => ReadMeanings(word),
+                difficultyService.Lookup(word.Simplified, word.Traditional),
+                currentSettings.PrefersTraditional);
+
+            IReadOnlyList<SeenWord> ReadWords()
+            {
+                IReadOnlyList<SeenWord> words = [];
+                TryUseHistory(history => (words = history.Read()).Count > 0, out _);
+                return words;
+            }
+
+            void OpenSearch()
+            {
+                OpenMainWindow(MainSection.Home);
+                (mainWindow?.Page as HomePage)?.StartSearch();
+            }
+
+            // The same options are in the first section and in the menu next to the clock.
+            void ShowState() => (mainWindow?.Page as HomePage)?.ShowState(currentSettings, isPaused);
+
+            void ShowFoundWord(WordSearchHit hit, ScreenPoint point)
+            {
+                if (wordMatcher.LookupExact(hit.Entry.Simplified) is not { } match) return;
+                // The reading that was found goes first.
+                match = match with
+                {
+                    Entries = match.Entries.OrderByDescending(entry => entry.PinyinNumeric == hit.Entry.PinyinNumeric)
+                        .ThenByDescending(entry => entry.Traditional == hit.Entry.Traditional).ToArray()
+                };
+                var word = currentSettings.PrefersTraditional ? hit.Entry.Traditional : hit.Entry.Simplified;
+                popup.ShowResult(
+                    new HoverResult(point, "buscador", "Búsqueda", "", word, word, true,
+                        new TextContext(word, 0, word.Length), TextAcquisitionSource.UiAutomation),
+                    match,
+                    hit.Difficulty);
+                popup.SuspendAutoHide();
+                RememberWord(match);
+            }
+
+            void RefreshMarks()
+            {
+                var needsSaved = wordHistory is not null && currentSettings.Marks != LiveTextMarks.All;
+                IReadOnlyList<SeenWord> saved = [];
+                if (needsSaved) TryUseHistory(history => (saved = history.Read()).Count > 0, out _);
+                wordMarks.Use(currentSettings, saved.Where(word => word.IsSaved));
+                liveTextOverlay?.RefreshMarks();
             }
 
             IReadOnlyList<WordReading> ReadMeanings(SeenWord word)
@@ -460,15 +567,21 @@ internal static class Program
                 if (_isShuttingDown || setupWindow is not null) return;
                 startNotice?.Close();
                 startNotice = new StartNotice(currentSettings, isPaused);
-                startNotice.WordsRequested += OpenWords;
-                startNotice.SettingsRequested += OpenSettings;
+                startNotice.WordsRequested += () => OpenMainWindow(MainSection.Words);
+                startNotice.SettingsRequested += () => OpenMainWindow(MainSection.Settings);
                 startNotice.Closed += (_, _) => startNotice = null;
                 startNotice.Show();
             }
 
             void OpenSetup()
             {
-                setupWindow = new SetupWindow(currentSettings, optionalDictionaries);
+                var window = new SetupWindow(
+                    currentSettings,
+                    optionalDictionaries,
+                    async () => (await speechService.RefreshAsync()).Count > 0,
+                    text => _ = speechService.SpeakAsync(text, currentSettings.SpeechRate, currentSettings.SpeechVoiceName));
+                setupWindow = window;
+                setupWindow.PageRequested += OpenPage;
                 setupWindow.SettingsChanged += () =>
                 {
                     trayIcon.ApplyLanguage();
@@ -485,7 +598,9 @@ internal static class Program
                     setupWindow = null;
                     currentSettings.SetupCompleted = true;
                     settingsService.TrySave(currentSettings, out _);
-                    ShowStartNotice();
+                    if (_isShuttingDown) return;
+                    OpenMainWindow(MainSection.Home);
+                    if (window.IsFinished) mainWindow?.StartTour();
                 };
                 setupWindow.Show();
                 setupWindow.Activate();
@@ -528,9 +643,6 @@ internal static class Program
                 lastPronunciationText = GetPronunciationText(
                     wordMatch,
                     currentSettings.PrefersTraditional);
-                trayIcon.SetPronunciationAvailable(
-                    speechService.IsAvailable,
-                    lastPronunciationText);
 
                 if (currentSettings.AutoPronounce && speechService.IsAvailable)
                 {
@@ -549,7 +661,7 @@ internal static class Program
             void RequestAnalysis()
             {
                 hoverTracker.Suppress(GetStatusPosition(mouseService), Environment.TickCount64);
-                CancelTrayAnalysisDelay();
+                CancelImageDelay();
                 hasInteracted = true;
                 if (_analysisInProgress)
                 {
@@ -595,40 +707,32 @@ internal static class Program
                     ReadLiveText);
             }
 
-            async Task RequestTrayAnalysisAsync(bool selectImage = false)
+            async Task RequestImageAsync()
             {
-                // Opening the tray menu moves the pointer away from the target.
-                // Give the user time to return it to the word before sampling.
-                CancelTrayAnalysisDelay();
-                using var delay = new CancellationTokenSource();
-                trayAnalysisDelay = delay;
+                // The window needs a moment to leave the image.
+                CancelImageDelay();
+                using var pause = new CancellationTokenSource();
+                imageDelay = pause;
                 try
                 {
-                    await Task.Delay(TimeSpan.FromSeconds(2), delay.Token);
+                    await Task.Delay(500, pause.Token);
                 }
-                catch (OperationCanceledException) when (delay.IsCancellationRequested)
+                catch (OperationCanceledException) when (pause.IsCancellationRequested)
                 {
                     return;
                 }
                 finally
                 {
-                    if (ReferenceEquals(trayAnalysisDelay, delay))
-                    {
-                        trayAnalysisDelay = null;
-                    }
+                    if (ReferenceEquals(imageDelay, pause)) imageDelay = null;
                 }
 
-                if (!_isShuttingDown)
-                {
-                    if (selectImage) await RequestImageSelectionAsync();
-                    else RequestAnalysis();
-                }
+                if (!_isShuttingDown) await RequestImageSelectionAsync();
             }
 
-            void CancelTrayAnalysisDelay()
+            void CancelImageDelay()
             {
-                var pending = trayAnalysisDelay;
-                trayAnalysisDelay = null;
+                var pending = imageDelay;
+                imageDelay = null;
                 pending?.Cancel();
             }
 
@@ -673,7 +777,7 @@ internal static class Program
                 if (automatic && !IsChineseMatch(match)) return;
                 var difficulty = match is null ? null : difficultyService.Lookup(
                     match.Entry.Simplified, match.Entry.Traditional);
-                popup.ShowResult(result, match, difficulty);
+                popup.ShowResult(result, match, difficulty, isAutomatic: automatic);
                 if (match is not null) RememberWord(match);
             }
 
@@ -682,7 +786,7 @@ internal static class Program
                 if (_isShuttingDown || (text is null && liveTextOverlay is null)) return;
                 if (liveTextOverlay is null)
                 {
-                    liveTextOverlay = new LiveTextOverlay();
+                    liveTextOverlay = new LiveTextOverlay { FindMarks = wordMarks.Find };
                     liveTextOverlay.ApplySettings(currentSettings);
                     liveTextOverlay.TextSelected += ShowTextSelection;
                 }
@@ -752,7 +856,7 @@ internal static class Program
             async Task RequestImageSelectionAsync(ScreenPoint? requestedPosition = null)
             {
                 hasInteracted = true;
-                CancelTrayAnalysisDelay();
+                CancelImageDelay();
                 var position = requestedPosition ?? GetStatusPosition(mouseService);
                 hoverTracker.Suppress(GetStatusPosition(mouseService), Environment.TickCount64);
                 if (_isShuttingDown || isPaused) return;
@@ -821,8 +925,8 @@ internal static class Program
             {
                 var position = GetStatusPosition(mouseService);
                 var blocked = _isShuttingDown || !currentSettings.EnableHoverLookup || isPaused ||
-                    settingsWindow is { IsVisible: true } || strokeOrderWindow is { IsVisible: true } ||
-                    popup.IsPinned || popup.IsPointerInside || trayAnalysisDelay is not null ||
+                    strokeOrderWindow is { IsVisible: true } ||
+                    popup.IsPinned || popup.IsPointerInside || imageDelay is not null ||
                     new[] { 1, 2, 4, 16, 17, 18 }.Any(key => (NativeMethods.GetAsyncKeyState(key) & 0x8000) != 0);
                 if (automaticPosition is ScreenPoint active &&
                     (blocked || HoverLookupTracker.HasMoved(active, position)))
@@ -837,7 +941,7 @@ internal static class Program
                 var window = NativeMethods.WindowFromPoint(new NativeMethods.NativePoint(position.X, position.Y));
                 NativeMethods.GetWindowThreadProcessId(window, out var processId);
                 if ((overlay is { IsVisible: true } && (!overlay.CanAutoLookup || !overlay.ContainsTextAt(position))) ||
-                    (processId == Environment.ProcessId && overlay is not { IsVisible: true }))
+                    (processId == Environment.ProcessId && overlay is not { IsVisible: true } && !IsOverSample(position)))
                 {
                     hoverTracker.Suppress(position, Environment.TickCount64);
                     return;
@@ -851,10 +955,11 @@ internal static class Program
             void SetPaused(bool paused)
             {
                 hasInteracted = true;
-                CancelTrayAnalysisDelay();
+                CancelImageDelay();
                 isPaused = paused;
 
                 trayIcon.SetPaused(paused);
+                ShowState();
                 if (paused)
                 {
                     _analysisCancellation?.Cancel();
@@ -862,16 +967,39 @@ internal static class Program
                     popup.HideForCapture();
                     speechService.Stop();
                 }
+            }
 
-                trayIcon.ShowNotification(
-                    AppInfo.Name,
-                    paused ? UiText.Get("notice.paused") : UiText.Get("notice.resumed"));
+            void OpenTrayMenu()
+            {
+                popup.HideForCapture();
+                if (trayMenu is not null) trayMenu.IsOpen = false;
+                // It is made each time, with the language, the colors and the state of the moment.
+                trayMenu = new TrayMenu(currentSettings, isPaused);
+                trayMenu.OpenRequested += () => OpenMainWindow();
+                trayMenu.PauseChanged += SetPaused;
+                trayMenu.LiveTextChanged += SetLiveText;
+                trayMenu.HoverChanged += SetHoverLookup;
+                trayMenu.SettingsRequested += () => OpenMainWindow(MainSection.Settings);
+                trayMenu.ExitRequested += ShutdownApplication;
+                trayMenu.IsOpen = true;
             }
 
             void SetLiveText(bool enabled)
             {
                 currentSettings.EnableLiveText = enabled;
-                trayIcon.SetLiveTextEnabled(enabled);
+                SaveState();
+            }
+
+            void SetHoverLookup(bool enabled)
+            {
+                currentSettings.EnableHoverLookup = enabled;
+                hoverTimer.IsEnabled = enabled;
+                SaveState();
+            }
+
+            void SaveState()
+            {
+                ShowState();
                 if (!settingsService.TrySave(currentSettings, out var saveError))
                 {
                     trayIcon.ShowNotification(
@@ -886,7 +1014,6 @@ internal static class Program
                 var startupChange = startupService.SetEnabled(enabled);
                 if (!startupChange.Success)
                 {
-                    trayIcon.SetStartWithWindowsEnabled(currentSettings.StartWithWindows);
                     trayIcon.ShowNotification(
                         AppInfo.Name,
                         startupChange.Error ?? UiText.Get("notice.startup.changeFailed"),
@@ -895,7 +1022,6 @@ internal static class Program
                 }
 
                 currentSettings.StartWithWindows = enabled;
-                trayIcon.SetStartWithWindowsEnabled(enabled);
                 if (!settingsService.TrySave(currentSettings, out var saveError))
                 {
                     trayIcon.ShowNotification(
@@ -913,10 +1039,13 @@ internal static class Program
                         ShutdownApplication();
                         break;
                     case HotKeyCommand.Settings:
-                        OpenSettings();
+                        OpenMainWindow(MainSection.Settings);
                         break;
                     case HotKeyCommand.Pronounce:
                         _ = PronounceAsync(showError: true);
+                        break;
+                    case HotKeyCommand.Search:
+                        OpenSearch();
                         break;
                     case HotKeyCommand.SelectImage:
                         _ = RequestImageSelectionAsync();
@@ -927,19 +1056,8 @@ internal static class Program
                 }
             };
 
-            trayIcon.AnalyzeRequested += () => Dispatch(
-                () => _ = RequestTrayAnalysisAsync());
-            trayIcon.SelectImageRequested += () => Dispatch(
-                () => _ = RequestTrayAnalysisAsync(selectImage: true));
-            trayIcon.WordsRequested += () => Dispatch(OpenWords);
-            trayIcon.SettingsRequested += () => Dispatch(OpenSettings);
-            trayIcon.PauseChanged += paused => Dispatch(() => SetPaused(paused));
-            trayIcon.LiveTextChanged += enabled => Dispatch(() => SetLiveText(enabled));
-            trayIcon.PronounceRequested += () => Dispatch(
-                () => _ = PronounceAsync(showError: true));
-            trayIcon.StartWithWindowsChanged += enabled => Dispatch(
-                () => SetStartWithWindows(enabled));
-            trayIcon.ExitRequested += () => Dispatch(ShutdownApplication);
+            trayIcon.OpenRequested += () => Dispatch(() => OpenMainWindow());
+            trayIcon.MenuRequested += () => Dispatch(OpenTrayMenu);
 
             var initialPosition = GetStatusPosition(mouseService);
             var dictionaryDatabaseExists = File.Exists(Path.Combine(
@@ -959,13 +1077,19 @@ internal static class Program
                     UiText.Get("status.dictionary.preparing.note"),
                     initialPosition);
             }
+            else if (currentSettings.StartWithWindows && StartupService.IsWindowsStarting())
+            {
+                // Nobody asked for the window.
+                staysInBackgroundIsKnown = true;
+                ShowStartNotice();
+            }
             else
             {
-                ShowStartNotice();
+                OpenMainWindow(MainSection.Home);
             }
 
             var openedAgainWait = ThreadPool.RegisterWaitForSingleObject(
-                openedAgain, (_, _) => Dispatch(ShowStartNotice), null, Timeout.Infinite, executeOnlyOnce: false);
+                openedAgain, (_, _) => Dispatch(() => OpenMainWindow()), null, Timeout.Infinite, executeOnlyOnce: false);
             application.Exit += (_, _) => openedAgainWait.Unregister(null);
 
             _ = InitializeDictionaryAsync(
@@ -976,6 +1100,7 @@ internal static class Program
                 {
                     sqliteDictionary = dictionary;
                     wordMatcher = new WordMatcher(dictionary, difficultyService);
+                    wordSearch = new WordSearch(dictionary, difficultyService);
                 },
                 () => !dictionaryDatabaseExists && !hasInteracted,
                 message => trayIcon.ShowNotification(
@@ -984,8 +1109,28 @@ internal static class Program
                     System.Windows.Forms.ToolTipIcon.Warning));
 
             hoverTimer.IsEnabled = currentSettings.EnableHoverLookup;
+            RefreshMarks();
+            if (wordHistory is not null)
+            {
+                wordHistory.Changed += () =>
+                {
+                    if (currentSettings.Marks != LiveTextMarks.All) RefreshMarks();
+                    (mainWindow?.Page as HomePage)?.RefreshWords();
+                };
+            }
+
             liveTextReader.Changed += text => Dispatch(() => ShowLiveText(text));
             liveTextReader.Start();
+            contrastWatch = ContrastTheme.Watch(() =>
+            {
+                if (_isShuttingDown) return;
+                popup.HideForCapture();
+                popup.ApplySettings(currentSettings);
+                liveTextOverlay?.ApplySettings(currentSettings);
+                mainWindow?.RefreshTheme();
+                setupWindow?.RefreshTheme();
+                startNotice?.Close();
+            });
             return application.Run();
         }
         catch (Exception exception)
@@ -1000,10 +1145,10 @@ internal static class Program
         finally
         {
             hoverTimer.Stop();
+            contrastWatch?.Dispose();
             ocrSelectionOverlay?.Close();
-            settingsWindow?.Close();
+            mainWindow?.Close();
             setupWindow?.Close();
-            wordsWindow?.Close();
             startNotice?.Close();
             strokeOrderWindow?.Close();
             sqliteDictionary?.Dispose();
@@ -1368,7 +1513,7 @@ internal static class Program
                         wordMatch.Entry.Traditional);
                 }
 
-                popup.ShowResult(result, wordMatch, difficulty);
+                popup.ShowResult(result, wordMatch, difficulty, isAutomatic: automatic);
                 if (wordMatch is not null)
                 {
                     wordMatched(wordMatch);

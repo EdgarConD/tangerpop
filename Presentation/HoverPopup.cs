@@ -60,12 +60,16 @@ public sealed class HoverPopup : Window
     private bool _examplesExpanded;
     private bool _allMeaningsVisible;
     private bool _selectionExpanded;
+    private bool _otherActionsVisible;
+    private bool _isAutomatic;
     private bool _keepVisibleUntilReplaced;
     private bool _isPinned;
+    private PopupKeyService? _keys;
     private Brush _primaryTextBrush = Brushes.White;
     private Brush _secondaryTextBrush = Brushes.Gray;
     private Brush _definitionTextBrush = Brushes.White;
     private Brush _accentBrush = Brushes.Teal;
+    private string _titleText = string.Empty;
     private FontFamily _hanziFont = new(AppSettings.DefaultHanziFont);
 
     public event Action<StrokeOrderRequest>? StrokeOrderRequested;
@@ -85,6 +89,8 @@ public sealed class HoverPopup : Window
     public Func<DictionaryEntry, bool, string?>? SaveChanged { get; set; }
     /// <summary>Tells whether a Chinese voice is ready each time a word is shown.</summary>
     public Func<bool>? CanPronounce { get; set; }
+    /// <summary>Whether the keys of the popup can be taken from the application in front.</summary>
+    public Func<bool>? KeysAllowed { get; set; }
     public bool IsPinned => _isPinned;
     public bool IsPointerInside => IsVisible && IsCursorOverPopup();
 
@@ -210,8 +216,17 @@ public sealed class HoverPopup : Window
             HideForCapture();
         };
 
-        MouseEnter += (_, _) => _hideTimer.Stop();
-        MouseLeave += (_, _) => RestartHideTimer();
+        MouseEnter += (_, _) =>
+        {
+            _hideTimer.Stop();
+            TakeKeys(isPointerInside: true);
+        };
+        MouseLeave += (_, _) =>
+        {
+            RestartHideTimer();
+            // They would not be there without the pointer.
+            if (_isPinned || _isAutomatic) _keys?.Release();
+        };
         PreviewMouseWheel += (_, eventArgs) =>
         {
             if (_entriesScroller.ScrollableHeight <= 0) return;
@@ -221,9 +236,15 @@ public sealed class HoverPopup : Window
         };
         IsVisibleChanged += (_, _) =>
         {
-            if (!IsVisible) _highlight.Hide();
+            if (IsVisible) return;
+            _highlight.Hide();
+            _keys?.Release();
         };
-        Closed += (_, _) => _highlight.Close();
+        Closed += (_, _) =>
+        {
+            _highlight.Close();
+            _keys?.Dispose();
+        };
         SourceInitialized += (_, _) => ConfigureAsNonInteractiveWindow();
         ApplySettings(_settings);
     }
@@ -248,10 +269,13 @@ public sealed class HoverPopup : Window
         HoverResult result,
         WordMatch? wordMatch,
         WordDifficulty? difficulty = null,
-        bool preserveSelection = false)
+        bool preserveSelection = false,
+        bool isAutomatic = false)
     {
         if (!preserveSelection)
         {
+            _otherActionsVisible = false;
+            _isAutomatic = isAutomatic;
             _originalLookupContext = result.IsHanCharacter ? result.TextContext : null;
             _selectionExpanded = false;
             _isPinned = false;
@@ -272,6 +296,36 @@ public sealed class HoverPopup : Window
         _entriesScroller.ScrollToTop();
         ShowNear(result.Position);
         UpdateHighlight();
+        TakeKeys(IsCursorOverPopup());
+    }
+
+    /// <summary>
+    /// Who asked for the word is looking at it. When it appears by itself, or stays while something else is done,
+    /// the numbers only belong to the popup with the pointer inside.
+    /// </summary>
+    private void TakeKeys(bool isPointerInside)
+    {
+        if (!IsVisible || _currentResult is null || !_settings.PopupKeys || KeysAllowed?.Invoke() == false ||
+            (_isPinned && !isPointerInside)) _keys?.Release();
+        else _keys?.Take(all: isPointerInside || !_isAutomatic);
+    }
+
+    private void UseKey(PopupKey key)
+    {
+        if (key == PopupKey.Close)
+        {
+            HideForCapture();
+            return;
+        }
+
+        var button = key switch
+        {
+            PopupKey.Listen => _pronounceButton,
+            PopupKey.Save => _saveButton,
+            _ => _examplesButton
+        };
+        if (button.IsVisible) button.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+        RestartHideTimer();
     }
 
     public void ShowSelectedResult(TextContext selection, WordMatch? match, WordDifficulty? difficulty)
@@ -343,7 +397,7 @@ public sealed class HoverPopup : Window
             _saveButton.Foreground = saved ? _accentBrush : _secondaryTextBrush;
             FlatControls.Describe(_saveButton,
                 UiText.Get(saved ? "popup.unsave" : "popup.save"),
-                UiText.Get(saved ? "popup.unsave.tip" : "popup.save.tip"));
+                WithKey(UiText.Get(saved ? "popup.unsave.tip" : "popup.save.tip"), 2));
         }
 
         if (match is null)
@@ -373,6 +427,7 @@ public sealed class HoverPopup : Window
             _settings.PrefersTraditional ? entry.Traditional : entry.Simplified,
             !showOther ? null : _settings.PrefersTraditional ? entry.Simplified : entry.Traditional);
         ColorTitle(entry, difficulty);
+        if (AlignAbove(entry.PinyinNumeric) is { } syllables) PutPinyinAbove(syllables);
         AddMeanings(match.Entries);
         AddReverseLookupSections(match);
 
@@ -403,7 +458,9 @@ public sealed class HoverPopup : Window
             }
 
             var panel = new StackPanel { Margin = new Thickness(0, index == 0 ? 0 : 10, 0, 0) };
-            if (_settings.PinyinMode != PinyinDisplayMode.Hidden) panel.Children.Add(CreatePinyinBlock(reading.Pinyin));
+            // With several readings, each one needs its own to be told apart.
+            var isAbove = readings.Count == 1 && AlignAbove(reading.Pinyin) is not null;
+            if (_settings.PinyinMode != PinyinDisplayMode.Hidden && !isAbove) panel.Children.Add(CreatePinyinBlock(reading.Pinyin));
             foreach (var meanings in reading.Meanings)
             {
                 var definitions = GetDefinitions(meanings.Entries);
@@ -595,11 +652,27 @@ public sealed class HoverPopup : Window
         if (canAdjust && _selectionExpanded) AddSelectionEditor(_originalLookupContext!, _selectionContext!);
 
         var actions = new WrapPanel();
-        void Add(string text, string toolTip, Action action)
+        var others = new WrapPanel();
+        static void AddTo(Panel panel, Button button, Action action)
         {
-            var button = CreateAction(text, toolTip);
             button.Click += (_, _) => action();
-            actions.Children.Add(button);
+            panel.Children.Add(button);
+        }
+
+        void Add(string text, string toolTip, Action action) => AddTo(actions, CreateAction(text, toolTip), action);
+        void AddOther(string text, string toolTip, Action action) => AddTo(others, CreateAction(text, toolTip), action);
+
+        Add(UiText.Get("popup.copy"), UiText.Get("popup.copy.tip"), () => Copy(includeDefinitions: false));
+        if (match is not null)
+        {
+            AddOther(UiText.Get("popup.copyEntry"), UiText.Get("popup.copyEntry.tip"),
+                () => Copy(includeDefinitions: true));
+            var word = _settings.PrefersTraditional
+                ? match.Entry.Traditional
+                : match.Entry.Simplified;
+            if (ChineseDetector.ContainsHan(word))
+                Add(UiText.Get("popup.strokes"), UiText.Get("popup.strokes.tip"),
+                    () => StrokeOrderRequested?.Invoke(new StrokeOrderRequest(word, 0)));
         }
 
         Add(_isPinned ? UiText.Get("popup.unpin") : UiText.Get("popup.pin"), UiText.Get("popup.pin.tip"), () =>
@@ -610,31 +683,31 @@ public sealed class HoverPopup : Window
             RenderAgain();
             RestartHideTimer();
         });
-        Add(UiText.Get("popup.copy"), UiText.Get("popup.copy.tip"), () => Copy(includeDefinitions: false));
-        if (match is not null)
-        {
-            Add(UiText.Get("popup.copyEntry"), UiText.Get("popup.copyEntry.tip"),
-                () => Copy(includeDefinitions: true));
-            var word = _settings.PrefersTraditional
-                ? match.Entry.Traditional
-                : match.Entry.Simplified;
-            if (ChineseDetector.ContainsHan(word))
-                Add(UiText.Get("popup.strokes"), UiText.Get("popup.strokes.tip"),
-                    () => StrokeOrderRequested?.Invoke(new StrokeOrderRequest(word, 0)));
-        }
 
         if (canAdjust)
         {
-            Add(UiText.Get("popup.adjust"), UiText.Get("popup.adjust.tip"), () =>
+            // It is the way to find a word that is not in the dictionary.
+            AddTo(match is null ? actions : others, CreateAction(UiText.Get("popup.adjust"), UiText.Get("popup.adjust.tip")), () =>
             {
                 _selectionExpanded = !_selectionExpanded;
                 RenderAgain();
             });
         }
 
-        Add(UiText.Get("popup.readImage"), $"{UiText.Get("popup.readImage.tip")} · {_settings.GetShortcuts()[HotKeyCommand.SelectImage]}",
+        AddOther(UiText.Get("popup.readImage"), $"{UiText.Get("popup.readImage.tip")} · {_settings.GetShortcuts()[HotKeyCommand.SelectImage]}",
             () => SelectImageRequested?.Invoke(_currentResult!.Position));
         _detailsPanel.Children.Add(actions);
+        if (_otherActionsVisible)
+        {
+            _detailsPanel.Children.Add(others);
+            return;
+        }
+
+        AddTo(actions, CreateAction($"{UiText.Get("popup.other")}…"), () =>
+        {
+            _otherActionsVisible = true;
+            RenderAgain();
+        });
     }
 
     private void AddSelectionEditor(TextContext original, TextContext selection)
@@ -724,6 +797,7 @@ public sealed class HoverPopup : Window
         _navigationHistory.Clear();
         ClearContent();
         _headerActions.Visibility = Visibility.Collapsed;
+        _keys?.Release();
         SetTitle(title, null, 17d);
         SetOptionalText(_information, message);
         ShowNear(position);
@@ -815,12 +889,12 @@ public sealed class HoverPopup : Window
         string numericPinyin,
         double fontSize)
     {
-        var syllables = PinyinFormatter.GetSyllables(numericPinyin);
+        var syllables = PinyinFormatter.Align(text, numericPinyin) ?? PinyinFormatter.GetSyllables(numericPinyin);
         var index = 0;
         foreach (var rune in text.EnumerateRunes())
         {
             var brush = ToneColorPalette.GetBrush(
-                index < syllables.Count ? syllables[index].Tone : 5, _settings.Theme);
+                index < syllables.Count && syllables[index] is { } syllable ? syllable.Tone : 5, _settings.Theme);
             block.Inlines.Add(new Run(rune.ToString())
             {
                 FontFamily = _hanziFont,
@@ -880,17 +954,55 @@ public sealed class HoverPopup : Window
         }
     }
 
+    /// <summary>The syllable of each character of the title, when they go over them.</summary>
+    private IReadOnlyList<PinyinFormatter.Syllable?>? AlignAbove(string numericPinyin) =>
+        _settings.PinyinAboveHanzi && _settings.PinyinMode != PinyinDisplayMode.Hidden
+            ? PinyinFormatter.Align(_titleText, numericPinyin)
+            : null;
+
+    /// <summary>Each character with its syllable is one piece, so that a long word can continue below.</summary>
+    private void PutPinyinAbove(IReadOnlyList<PinyinFormatter.Syllable?> syllables)
+    {
+        var colored = _settings.DifficultyColors == DifficultyColorMode.Tone;
+        var pinyinSize = Math.Max(12d * _settings.FontScale, _primaryTitle.FontSize * 0.36);
+        _primaryTitle.Inlines.Clear();
+        var index = 0;
+        foreach (var rune in _titleText.EnumerateRunes())
+        {
+            var syllable = syllables[index++];
+            var brush = syllable is null ? null : ToneColorPalette.GetBrush(syllable.Tone, _settings.Theme);
+            var hanzi = new TextBlock { Text = rune.ToString(), HorizontalAlignment = HorizontalAlignment.Center };
+            // Without a color for each tone, it has the one of the title.
+            if (colored && brush is not null) hanzi.Foreground = brush;
+            var piece = new StackPanel { Margin = new Thickness(0, 0, 3, 0) };
+            piece.Children.Add(new TextBlock
+            {
+                Text = syllable is null ? string.Empty
+                    : _settings.PinyinMode == PinyinDisplayMode.ToneNumbers ? syllable.Numeric : syllable.Marked,
+                FontFamily = FontFamily,
+                FontSize = pinyinSize,
+                Foreground = colored && brush is not null ? brush : _accentBrush,
+                HorizontalAlignment = HorizontalAlignment.Center
+            });
+            piece.Children.Add(hanzi);
+            _primaryTitle.Inlines.Add(new InlineUIContainer(piece));
+        }
+
+        // The other form of the word has nothing over it.
+        _secondaryTitle.VerticalAlignment = VerticalAlignment.Bottom;
+    }
+
     private void ApplyToneHanziRuns(
         TextBlock block,
         string text,
-        IReadOnlyList<PinyinFormatter.Syllable> syllables)
+        IReadOnlyList<PinyinFormatter.Syllable?> syllables)
     {
         block.Inlines.Clear();
         var index = 0;
         foreach (var rune in text.EnumerateRunes())
         {
-            var brush = index < syllables.Count
-                ? ToneColorPalette.GetBrush(syllables[index].Tone, _settings.Theme)
+            var brush = index < syllables.Count && syllables[index] is { } syllable
+                ? ToneColorPalette.GetBrush(syllable.Tone, _settings.Theme)
                 : _primaryTextBrush;
             block.Inlines.Add(new Run(rune.ToString()) { Foreground = brush });
             index++;
@@ -945,7 +1057,7 @@ public sealed class HoverPopup : Window
 
         var palette = PopupPalette.For(_settings.Theme);
         var background = palette.Background;
-        background.A = (byte)Math.Round(_settings.PopupOpacity * byte.MaxValue);
+        background.A = ContrastTheme.IsOn ? byte.MaxValue : (byte)Math.Round(_settings.PopupOpacity * byte.MaxValue);
         _primaryTextBrush = new SolidColorBrush(palette.Text);
         _secondaryTextBrush = new SolidColorBrush(palette.Muted);
         _definitionTextBrush = new SolidColorBrush(palette.Definition);
@@ -957,6 +1069,7 @@ public sealed class HoverPopup : Window
         _contentBorder.Width = _settings.PopupWidthPixels;
         _contentBorder.Background = new SolidColorBrush(background);
         _contentBorder.BorderBrush = new SolidColorBrush(palette.Line);
+        _entriesScroller.Resources[FlatControls.ScrollThumbKey] = FlatControls.CreateScrollThumbBrush(palette.Text);
         _primaryTitle.FontFamily = _hanziFont;
         _secondaryTitle.FontFamily = _hanziFont;
         _secondaryTitle.Foreground = _secondaryTextBrush;
@@ -972,14 +1085,16 @@ public sealed class HoverPopup : Window
 
         // The language may have changed too.
         FlatControls.Describe(_backButton, UiText.Get("popup.back"), UiText.Get("popup.back.tip"));
-        FlatControls.Describe(_pronounceButton, UiText.Get("popup.listen"), $"{UiText.Get("popup.listen")} · {_settings.GetShortcuts()[HotKeyCommand.Pronounce]}");
-        FlatControls.Describe(_examplesButton, UiText.Get("popup.examples"), UiText.Get("popup.examples.tip"));
+        FlatControls.Describe(_pronounceButton, UiText.Get("popup.listen"), WithKey($"{UiText.Get("popup.listen")} · {_settings.GetShortcuts()[HotKeyCommand.Pronounce]}", 1));
+        FlatControls.Describe(_examplesButton, UiText.Get("popup.examples"), WithKey(UiText.Get("popup.examples.tip"), 3));
         FlatControls.Describe(_moreButton, UiText.Get("popup.more"), UiText.Get("popup.more.tip"));
 
         if (_settings.AutoHideSeconds > 0)
             _hideTimer.Interval = TimeSpan.FromSeconds(_settings.AutoHideSeconds);
         if (_currentResult is not null) RenderAgain();
     }
+
+    private string WithKey(string toolTip, int key) => _settings.PopupKeys ? $"{toolTip} · {key}" : toolTip;
 
     private void SetTitle(string title, string? secondary, double? size = null)
     {
@@ -992,7 +1107,9 @@ public sealed class HoverPopup : Window
             _ => 0.62d
         }) * (size is null ? 1d : _settings.FontScale);
         _primaryTitle.FontFamily = size is null ? _hanziFont : FontFamily;
-        _primaryTitle.Text = title;
+        _primaryTitle.Text = _titleText = title;
+        AutomationProperties.SetName(_primaryTitle, title);
+        _secondaryTitle.VerticalAlignment = VerticalAlignment.Stretch;
         _primaryTitle.FontSize = fontSize;
         _primaryTitle.Foreground = _primaryTextBrush;
         _secondaryTitle.FontSize = fontSize;
@@ -1007,8 +1124,8 @@ public sealed class HoverPopup : Window
         switch (_settings.DifficultyColors)
         {
             case DifficultyColorMode.Tone:
-                var syllables = PinyinFormatter.GetSyllables(entry.PinyinNumeric);
-                ApplyToneHanziRuns(_primaryTitle, _primaryTitle.Text, syllables);
+                ApplyToneHanziRuns(_primaryTitle, _titleText,
+                    PinyinFormatter.Align(_titleText, entry.PinyinNumeric) ?? PinyinFormatter.GetSyllables(entry.PinyinNumeric));
                 break;
             case DifficultyColorMode.HskLevel when difficulty?.HskLevel is int level:
                 _primaryTitle.Foreground = CreateReadableBrush(GetHskColor(level));
@@ -1237,6 +1354,8 @@ public sealed class HoverPopup : Window
             style |
             NativeMethods.ExtendedStyleToolWindow |
             NativeMethods.ExtendedStyleNoActivate);
+        _keys = new PopupKeyService(handle);
+        _keys.Pressed += UseKey;
     }
 
     private sealed record NavigationEntry(WordMatch Match, WordDifficulty? Difficulty);

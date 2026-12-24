@@ -134,6 +134,31 @@ public sealed class SqliteChineseDictionary : IChineseDictionary, IDisposable
         }
     }
 
+    // A look at the whole table takes about a tenth of a second, so it needs no index of its own.
+    public IReadOnlyList<DictionaryEntry> FindByPinyin(string letters) => FindWords("""
+        replace(replace(replace(replace(replace(replace(replace(replace(replace(
+            lower(PinyinNumeric), ' ', ''), '1', ''), '2', ''), '3', ''), '4', ''), '5', ''), ',', ''), '·', ''), 'u:', 'v')
+            LIKE $text || '%'
+        """, letters);
+
+    public IReadOnlyList<DictionaryEntry> FindContaining(string characters) =>
+        FindWords("instr(Simplified, $text) > 0 OR instr(Traditional, $text) > 0", characters);
+
+    private List<DictionaryEntry> FindWords(string condition, string text)
+    {
+        lock (_syncRoot)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            using var command = _connection.CreateCommand();
+            command.CommandText = $"SELECT Simplified, Traditional, PinyinNumeric FROM DictionaryEntries WHERE {condition};";
+            command.Parameters.AddWithValue("$text", text);
+            var entries = new List<DictionaryEntry>();
+            using var reader = command.ExecuteReader();
+            while (reader.Read()) entries.Add(new DictionaryEntry(reader.GetString(0), reader.GetString(1), reader.GetString(2), []));
+            return entries;
+        }
+    }
+
     public void Dispose()
     {
         lock (_syncRoot)

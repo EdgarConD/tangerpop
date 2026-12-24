@@ -2,11 +2,13 @@ using System.Globalization;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Markup;
 using System.Windows.Media;
-using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using ChineseView.Dictionary;
+using ChineseView.Language;
+using ChineseView.Models;
 using ChineseView.Settings;
 
 namespace ChineseView.Presentation;
@@ -17,15 +19,18 @@ namespace ChineseView.Presentation;
 /// </summary>
 public sealed class SetupWindow : Window
 {
-    private const string TrySentence = "我和朋友在图书馆学习。";
-    private const string TrySentenceTraditional = "我和朋友在圖書館學習。";
+    // The same syllable in the four tones: mother, hemp, horse and to scold.
+    private const string Tones = "妈麻马骂";
+    private const string TonesTraditional = "媽麻馬罵";
+    private const string TonesPinyin = "ma1 ma2 ma3 ma4";
 
     private readonly AppSettings _settings;
     private readonly OptionalDictionaries _dictionaries;
-    private readonly Brush _textBrush;
-    private readonly Brush _mutedBrush;
-    private readonly Brush _lineBrush;
-    private readonly Brush _accentBrush;
+    private readonly SolidColorBrush _pageBrush = new();
+    private readonly SolidColorBrush _textBrush = new();
+    private readonly SolidColorBrush _mutedBrush = new();
+    private readonly SolidColorBrush _lineBrush = new();
+    private readonly SolidColorBrush _accentBrush = new();
     private readonly ScrollViewer _page = new()
     {
         VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
@@ -36,13 +41,25 @@ public sealed class SetupWindow : Window
     private readonly Button _skip;
     private readonly Button _next = new() { IsDefault = true, MinWidth = 96, Padding = new Thickness(14, 6, 14, 6) };
     private readonly TextBlock _position;
-    private readonly DispatcherTimer _greetingTimer = new() { Interval = TimeSpan.FromSeconds(2.2) };
+    /// <summary>The page that goes away while the next one comes.</summary>
+    private readonly Border _leaving = new() { IsHitTestVisible = false };
+    private readonly DispatcherTimer _greetingTimer = new() { Interval = Motion.Last(2600) };
+    private readonly IReadOnlyList<UiLanguage> _languages = UiText.FindAvailable();
+    private readonly Func<Task<bool>>? _findVoice;
+    private readonly Action<string>? _speak;
     private readonly HashSet<string> _suggested = [];
     private readonly HashSet<DictionaryPackage> _requested = [];
+    private readonly List<(TextBlock Hanzi, TextBlock Pinyin, bool Colored)> _toneSamples = [];
     private readonly Action[] _pages;
     private DictionaryPanel? _panel;
+    private TrySample? _sample;
     private TextBlock? _downloads;
+    private StackPanel? _missingVoice;
+    private LivelySymbol? _symbol;
     private TextBlock? _greeting;
+    private TextBlock? _question;
+    private StackPanel? _languageRows;
+    private string _hello = string.Empty;
     private int _step;
     private bool _languageChosen;
     private bool _closed;
@@ -53,17 +70,22 @@ public sealed class SetupWindow : Window
     /// <summary>Raised when a download fails and this window is no longer there to say so.</summary>
     public event Action<string>? DownloadFailed;
 
+    /// <summary>Raised with the address of a page for the browser or for Windows.</summary>
+    public event Action<string>? PageRequested;
+
+    /// <summary>The user reached the end, instead of closing the window before.</summary>
+    public bool IsFinished { get; private set; }
+
     /// <param name="settings">They change with each choice.</param>
-    public SetupWindow(AppSettings settings, OptionalDictionaries dictionaries)
+    /// <param name="findVoice">Tells whether there is a Chinese voice, also one that was just installed.</param>
+    public SetupWindow(
+        AppSettings settings, OptionalDictionaries dictionaries, Func<Task<bool>>? findVoice = null, Action<string>? speak = null)
     {
+        _findVoice = findVoice;
+        _speak = speak;
         _settings = settings;
         _dictionaries = dictionaries;
         _pages = [ShowLanguages, ShowScripts, ShowDictionaries, ShowGuide];
-        var palette = PopupPalette.For(settings.Theme);
-        _textBrush = new SolidColorBrush(palette.Text);
-        _mutedBrush = new SolidColorBrush(palette.Muted);
-        _lineBrush = new SolidColorBrush(palette.Line);
-        _accentBrush = new SolidColorBrush(PopupPalette.GetAccent(settings));
         Title = AppInfo.Name;
         Width = 600;
         Height = Math.Min(660, Math.Max(480, SystemParameters.WorkArea.Height - 32));
@@ -71,7 +93,7 @@ public sealed class SetupWindow : Window
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         FontFamily = new FontFamily("Segoe UI");
         FontSize = 13.5;
-        SettingsWindow.ApplyTheme(this, settings, new SolidColorBrush(palette.Page), _textBrush);
+        ApplyTheme();
 
         _back = CreateQuietButton();
         _back.Click += (_, _) => GoTo(_step - 1);
@@ -100,7 +122,7 @@ public sealed class SetupWindow : Window
         DockPanel.SetDock(footerBorder, Dock.Bottom);
         var root = new DockPanel();
         root.Children.Add(footerBorder);
-        root.Children.Add(_page);
+        root.Children.Add(new Grid { ClipToBounds = true, Children = { _leaving, _page } });
         Content = root;
 
         _greetingTimer.Tick += (_, _) => ShowNextGreeting();
@@ -114,6 +136,15 @@ public sealed class SetupWindow : Window
         _suggested.Add(CultureInfo.CurrentUICulture.TwoLetterISOLanguageName);
         _suggested.Add(UiText.Code);
         GoTo(0);
+        Activated += async (_, _) => await RefreshVoiceAsync();
+        if (!Motion.IsOn) return;
+        // The first thing that is seen starts empty.
+        _page.Opacity = 0;
+        ContentRendered += (_, _) =>
+        {
+            _page.Opacity = 1;
+            Arrive();
+        };
     }
 
     private void Continue()
@@ -125,8 +156,35 @@ public sealed class SetupWindow : Window
         }
 
         foreach (var package in _panel?.Chosen ?? []) _ = InstallAsync(package);
-        if (_step == _pages.Length - 1) Close();
-        else GoTo(_step + 1);
+        if (_step < _pages.Length - 1)
+        {
+            GoTo(_step + 1);
+            return;
+        }
+
+        IsFinished = true;
+        Close();
+    }
+
+    /// <summary>A contrast theme of Windows was turned on or off.</summary>
+    public void RefreshTheme()
+    {
+        ApplyTheme();
+        GoTo(_step);
+    }
+
+    /// <summary>The sentence to try answers to the cursor, unlike the rest of the windows of the application.</summary>
+    public bool IsOverSample(ScreenPoint point) => _sample?.Contains(point) == true;
+
+    private void ApplyTheme()
+    {
+        var palette = PopupPalette.For(_settings.Theme);
+        _pageBrush.Color = palette.Page;
+        _textBrush.Color = palette.Text;
+        _mutedBrush.Color = palette.Muted;
+        _lineBrush.Color = palette.Line;
+        _accentBrush.Color = PopupPalette.GetAccent(_settings);
+        WindowTheme.Apply(this, _settings, _pageBrush, _textBrush);
     }
 
     private void GoTo(int step)
@@ -137,9 +195,15 @@ public sealed class SetupWindow : Window
             _suggested.UnionWith(_panel.Chosen.Select(package => package.Code));
         }
 
+        var forward = step.CompareTo(_step);
         _step = step;
         _panel = null;
+        _sample = null;
         _downloads = null;
+        _missingVoice = null;
+        _symbol = null;
+        _greeting = null;
+        if (forward != 0) LetGo(forward);
         _greetingTimer.Stop();
         _back.Content = UiText.Get("popup.back");
         _back.Visibility = step == 0 ? Visibility.Collapsed : Visibility.Visible;
@@ -148,6 +212,23 @@ public sealed class SetupWindow : Window
         _position.Text = $"{step + 1} / {_pages.Length}";
         _pages[step]();
         _page.ScrollToTop();
+        if (forward != 0) Motion.Enter((UIElement)_page.Content, 72 * forward);
+    }
+
+    /// <summary>The page that was open goes to the side while the next one comes from the other.</summary>
+    private void LetGo(int forward)
+    {
+        if (!Motion.IsOn || _page.Content is not FrameworkElement old) return;
+        _page.Content = null;
+        old.BeginAnimation(OpacityProperty, null);
+        old.RenderTransform = Transform.Identity;
+        // Where it was, if it had been scrolled.
+        _leaving.Margin = new Thickness(0, -_page.VerticalOffset, 0, 0);
+        _leaving.Child = old;
+        Motion.Leave(_leaving, -72 * forward, () =>
+        {
+            if (_leaving.Child == old) _leaving.Child = null;
+        });
     }
 
     private StackPanel CreatePage(string? title = null, string? note = null)
@@ -173,58 +254,90 @@ public sealed class SetupWindow : Window
 
     private void ShowLanguages()
     {
+        const int columns = 3;
         var page = CreatePage();
-        page.Children.Add(AppSymbol.Create(64, _settings.Theme));
-        var available = UiText.FindAvailable();
-        _greeting = CreateText(available.First(language => language.Code == UiText.Code).Hello, 56, _textBrush);
+        page.Margin = new Thickness(36, 56, 36, 24);
+        _symbol = new LivelySymbol(132, _settings.Theme);
+        page.Children.Add(_symbol);
+        _hello = FindHello();
+        _greeting = CreateText(_hello, 56, _textBrush);
         _greeting.FontWeight = FontWeights.Light;
         _greeting.TextAlignment = TextAlignment.Center;
-        _greeting.Margin = new Thickness(0, 8, 0, 20);
+        _greeting.Margin = new Thickness(0, 10, 0, 22);
         // The list below says the same to a screen reader, without changing by itself.
         AutomationProperties.SetName(_greeting, AppInfo.Name);
         page.Children.Add(_greeting);
-        var question = CreateText(UiText.Get("setup.language"), 15, _mutedBrush);
-        question.TextAlignment = TextAlignment.Center;
-        question.Margin = new Thickness(0, 0, 0, 12);
-        page.Children.Add(question);
-        var languages = new System.Windows.Controls.Primitives.UniformGrid { Columns = 2 };
-        foreach (var language in available)
+        _question = CreateText(UiText.Get("setup.language"), 15, _mutedBrush);
+        _question.TextAlignment = TextAlignment.Center;
+        _question.Margin = new Thickness(0, 0, 0, 12);
+        page.Children.Add(_question);
+        _languageRows = new StackPanel();
+        // Each row is in the middle, also the last one, which may be shorter.
+        foreach (var row in _languages.Chunk(columns))
         {
-            var card = CreateCard("Language", language.Name, CreateText(language.Name, 15, _textBrush), language.Code == UiText.Code);
-            card.Checked += (_, _) => ChooseLanguage(language.Code);
-            languages.Children.Add(card);
+            var cards = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
+            foreach (var language in row)
+            {
+                var name = CreateText(language.Name, 15, _textBrush);
+                name.TextAlignment = TextAlignment.Center;
+                var card = CreateCard("Language", language.Name, name, language.Code == UiText.Code);
+                (card.Width, card.Height) = (154, 56);
+                card.Checked += (_, _) => ChooseLanguage(language.Code, card);
+                cards.Children.Add(card);
+            }
+
+            _languageRows.Children.Add(cards);
         }
 
-        page.Children.Add(languages);
+        page.Children.Add(_languageRows);
         // The greeting rests once there is a choice, or when Windows avoids animations.
-        if (!_languageChosen && SystemParameters.ClientAreaAnimation) _greetingTimer.Start();
+        if (!_languageChosen && Motion.IsOn) _greetingTimer.Start();
     }
 
-    private void ChooseLanguage(string code)
+    /// <summary>The symbol comes first, and its click brings the rest.</summary>
+    private void Arrive()
+    {
+        if (_symbol is null || _greeting is null || _question is null || _languageRows is null) return;
+        _symbol.Arrive();
+        Motion.Appear(_greeting, 18, LivelySymbol.FirstClick);
+        Motion.Appear(_question, 12, LivelySymbol.FirstClick + 160);
+        var delay = LivelySymbol.FirstClick + 240;
+        foreach (var card in _languageRows.Children.OfType<Panel>().SelectMany(row => row.Children.OfType<RadioButton>()))
+            Motion.Appear(card, 18, delay += 70);
+        _greetingTimer.Stop();
+        if (!_languageChosen) _greetingTimer.Start();
+    }
+
+    private string FindHello() => _languages.First(language => language.Code == UiText.Code).Hello;
+
+    private void ChooseLanguage(string code, RadioButton card)
     {
         _languageChosen = true;
+        _greetingTimer.Stop();
         _settings.Language = code;
         UiText.Use(code);
         _suggested.Add(code);
         SettingsChanged?.Invoke();
-        GoTo(0);
-        // The arrow keys go on from the chosen language.
-        ((StackPanel)_page.Content).Children.OfType<Panel>().Last().Children.OfType<RadioButton>()
-            .First(card => card.IsChecked == true).Focus();
+        Motion.ScaleFrom(card, 0.94, 320, bounces: true);
+        ShowHello(FindHello());
+        if (_question is { } question) Motion.Swap(question, () => question.Text = UiText.Get("setup.language"));
+        _next.Content = UiText.Get("setup.continue");
+        Motion.Fade(_next, 0.3, 1);
     }
 
     private void ShowNextGreeting()
     {
-        if (_greeting is not { } greeting) return;
-        var greetings = UiText.FindAvailable().Select(language => language.Hello).Append("你好").ToArray();
-        var next = greetings[(Array.IndexOf(greetings, greeting.Text) + 1) % greetings.Length];
-        var hide = new DoubleAnimation(0, TimeSpan.FromMilliseconds(300));
-        hide.Completed += (_, _) =>
-        {
-            greeting.Text = next;
-            greeting.BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(400)));
-        };
-        greeting.BeginAnimation(OpacityProperty, hide);
+        var greetings = _languages.Select(language => language.Hello).Append("你好").ToArray();
+        ShowHello(greetings[(Array.IndexOf(greetings, _hello) + 1) % greetings.Length]);
+    }
+
+    /// <summary>The symbol clicks, and the greeting changes.</summary>
+    private void ShowHello(string hello)
+    {
+        _hello = hello;
+        _symbol?.Click();
+        // The last greeting wins, also when the previous one had not arrived.
+        if (_greeting is { } greeting) Motion.Swap(greeting, () => greeting.Text = _hello);
     }
 
     private void ShowScripts()
@@ -252,12 +365,72 @@ public sealed class SetupWindow : Window
             card.Checked += (_, _) =>
             {
                 _settings.HanziDisplay = mode;
+                ShowToneSamples();
                 SettingsChanged?.Invoke();
             };
             scripts.Children.Add(card);
         }
 
         page.Children.Add(scripts);
+        page.Children.Add(CreateToneChoice());
+    }
+
+    private StackPanel CreateToneChoice()
+    {
+        var question = CreateText(UiText.Get("setup.tones"), 17, _textBrush);
+        question.FontWeight = FontWeights.SemiBold;
+        question.Margin = new Thickness(0, 26, 0, 12);
+        var choices = new System.Windows.Controls.Primitives.UniformGrid { Columns = 2 };
+        _toneSamples.Clear();
+        foreach (var (colored, name) in new[] { (false, UiText.Get("setup.tones.none")), (true, UiText.Get("setup.tones.color")) })
+        {
+            var hanzi = CreateText(string.Empty, 32, _textBrush);
+            hanzi.FontFamily = _settings.CreateHanziFont();
+            var pinyin = CreateText(string.Empty, 14, _accentBrush);
+            pinyin.Margin = new Thickness(0, 2, 0, 0);
+            var title = CreateText(name, 13.5, _textBrush);
+            title.Margin = new Thickness(0, 8, 0, 0);
+            var content = new StackPanel();
+            foreach (var text in new[] { hanzi, pinyin, title })
+            {
+                text.TextAlignment = TextAlignment.Center;
+                content.Children.Add(text);
+            }
+
+            _toneSamples.Add((hanzi, pinyin, colored));
+            var card = CreateCard("Tones", name, content, (_settings.DifficultyColors == DifficultyColorMode.Tone) == colored);
+            card.Checked += (_, _) =>
+            {
+                _settings.DifficultyColors = colored ? DifficultyColorMode.Tone : DifficultyColorMode.None;
+                SettingsChanged?.Invoke();
+            };
+            choices.Children.Add(card);
+        }
+
+        ShowToneSamples();
+        var panel = new StackPanel();
+        panel.Children.Add(question);
+        panel.Children.Add(choices);
+        return panel;
+    }
+
+    /// <summary>In the script that is being learned.</summary>
+    private void ShowToneSamples()
+    {
+        var word = _settings.PrefersTraditional ? TonesTraditional : Tones;
+        var syllables = PinyinFormatter.GetSyllables(TonesPinyin);
+        foreach (var (hanzi, pinyin, colored) in _toneSamples)
+        {
+            hanzi.Inlines.Clear();
+            pinyin.Inlines.Clear();
+            for (var index = 0; index < syllables.Count; index++)
+            {
+                var (character, syllable) = (new Run(word[index].ToString()), new Run($" {syllables[index].Marked} "));
+                if (colored) character.Foreground = syllable.Foreground = ToneColorPalette.GetBrush(syllables[index].Tone, _settings.Theme);
+                hanzi.Inlines.Add(character);
+                pinyin.Inlines.Add(syllable);
+            }
+        }
     }
 
     private void ShowDictionaries()
@@ -306,46 +479,14 @@ public sealed class SetupWindow : Window
             page.Children.Add(row);
         }
 
-        var sample = new StackPanel();
-        sample.Children.Add(CreateText(UiText.Get("setup.guide.try"), 12, _mutedBrush));
-        // A text box tells Windows where each character is; a label does not.
-        var sentence = new TextBox
+        _sample = new TrySample(_settings, _textBrush, _mutedBrush, _lineBrush, _accentBrush, _pageBrush) { Margin = new Thickness(0, 22, 0, 0) };
+        _sample.HoverChanged += isOn =>
         {
-            Text = _settings.PrefersTraditional ? TrySentenceTraditional : TrySentence,
-            FontFamily = _settings.CreateHanziFont(),
-            FontSize = 26,
-            Foreground = _textBrush,
-            Background = Brushes.Transparent,
-            BorderThickness = new Thickness(0),
-            Padding = new Thickness(0),
-            Margin = new Thickness(0, 6, 0, 0),
-            IsReadOnly = true,
-            IsTabStop = false,
-            Style = null
-        };
-        AutomationProperties.SetName(sentence, UiText.Get("setup.guide.try"));
-        sample.Children.Add(sentence);
-        page.Children.Add(new Border
-        {
-            Child = sample,
-            BorderBrush = _lineBrush,
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(16, 12, 16, 14),
-            Margin = new Thickness(0, 22, 0, 16)
-        });
-
-        var hover = new StackPanel();
-        hover.Children.Add(CreateText(UiText.Get("settings.hover"), 13.5, _textBrush));
-        hover.Children.Add(CreateText(UiText.Get("settings.hover.note"), 12, _mutedBrush));
-        var toggle = new CheckBox { Content = hover, IsChecked = _settings.EnableHoverLookup };
-        AutomationProperties.SetName(toggle, UiText.Get("settings.hover"));
-        toggle.Click += (_, _) =>
-        {
-            _settings.EnableHoverLookup = toggle.IsChecked == true;
+            _settings.EnableHoverLookup = isOn;
             SettingsChanged?.Invoke();
         };
-        page.Children.Add(toggle);
+        page.Children.Add(_sample);
+        page.Children.Add(CreateVoiceChoice());
         var later = CreateText(UiText.Get("setup.later"), 12, _mutedBrush);
         later.Margin = new Thickness(0, 16, 0, 0);
         page.Children.Add(later);
@@ -355,13 +496,45 @@ public sealed class SetupWindow : Window
         RefreshDownloads();
     }
 
+    private StackPanel CreateVoiceChoice()
+    {
+        var voice = FlatControls.CreateSwitch(
+            UiText.Get("settings.autoPronounce"), UiText.Get("setup.guide.audio"), _settings.AutoPronounce, _textBrush, _mutedBrush, _accentBrush, _pageBrush);
+        var note = CreateText(UiText.Get("settings.audio.noVoice"), 12, _mutedBrush);
+        var add = new Button
+        {
+            Content = UiText.Get("settings.audio.addVoice"), Padding = new Thickness(12, 5, 12, 5), Margin = new Thickness(0, 8, 0, 0)
+        };
+        add.Click += (_, _) => PageRequested?.Invoke(AppInfo.VoicesAddress);
+        _missingVoice = new StackPanel { Visibility = Visibility.Collapsed, Children = { note, add } };
+        voice.Click += async (_, _) =>
+        {
+            _settings.AutoPronounce = voice.IsChecked == true;
+            SettingsChanged?.Invoke();
+            // What it sounds like, or how to get it.
+            if (await RefreshVoiceAsync() && _settings.AutoPronounce) _speak?.Invoke("你好");
+        };
+        _ = RefreshVoiceAsync();
+        return new StackPanel { Margin = new Thickness(0, 6, 0, 0), Children = { voice, _missingVoice } };
+    }
+
+    /// <summary>The user may come back from the page of Windows that installs the voices.</summary>
+    /// <returns>Whether there is a voice.</returns>
+    private async Task<bool> RefreshVoiceAsync()
+    {
+        if (_missingVoice is not { } missing || _findVoice is null) return false;
+        var isFound = await _findVoice();
+        missing.Visibility = isFound || !_settings.AutoPronounce ? Visibility.Collapsed : Visibility.Visible;
+        return isFound;
+    }
+
     /// <summary>The downloads go on while the guide is read, and after closing the window.</summary>
     private void RefreshDownloads()
     {
         if (_downloads is null || _requested.Count == 0) return;
         var running = _requested.Select(_dictionaries.GetProgress).OfType<double>().ToArray();
         var failed = _requested.FirstOrDefault(package => _dictionaries.GetError(package) is not null);
-        _downloads.Foreground = failed is null ? _mutedBrush : Brushes.IndianRed;
+        _downloads.Foreground = failed is null ? _mutedBrush : PopupPalette.WarningBrush;
         _downloads.Text = failed is not null ? $"{failed.Language}: {_dictionaries.GetError(failed)}"
             : running.Length > 0 ? UiText.Get("dictionaries.downloading", $"{running.Average():P0}")
             : UiText.Get("setup.ready");

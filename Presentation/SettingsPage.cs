@@ -14,7 +14,7 @@ using ChineseView.Settings;
 
 namespace ChineseView.Presentation;
 
-public sealed class SettingsWindow : Window
+public sealed class SettingsPage : AppPage
 {
     private const double EditorWidth = 250;
     private static readonly string[] AccentColors =
@@ -26,32 +26,30 @@ public sealed class SettingsWindow : Window
     private readonly HashSet<HotKeyCommand> _unavailableShortcuts;
     private readonly Func<Shortcut, bool>? _isShortcutFree;
     private readonly List<ShortcutRow> _shortcutRows = [];
-    private readonly Button _restoreShortcuts;
+    private Button _restoreShortcuts = null!;
     private HotKeyCommand? _choosingShortcut;
     private string? _shortcutProblem;
     private HotKeyCommand? _changedShortcut;
     private readonly OptionalDictionaries? _dictionaries;
-    private readonly bool _hasVoices;
+    private readonly Func<Task<IReadOnlyList<string>>>? _findVoices;
+    private IReadOnlyList<string> _voices;
     private readonly AppSettings _settings;
-    private readonly HoverPopup _previewPopup;
-    private readonly DispatcherTimer _previewTimer;
+    private HoverPopup _previewPopup = null!;
+    private readonly DispatcherTimer _changeTimer;
     private readonly SolidColorBrush _pageBrush = new();
     private readonly SolidColorBrush _textBrush = new();
     private readonly SolidColorBrush _mutedBrush = new();
     private readonly SolidColorBrush _lineBrush = new();
     private readonly SolidColorBrush _accentBrush = new();
     private readonly TextBlock _feedback;
+    private readonly Border _feedbackBar;
+    private RadioButton[] _pages = [];
+    private ComboBox? _language;
 
-    /// <summary>Raised after saving.</summary>
+    /// <summary>Raised a moment after each change, already saved.</summary>
     public event Action<AppSettings>? SettingsChanged;
 
-    /// <summary>Raised when another language was applied, because this window is written in the old one.</summary>
-    public event Action? ReopenRequested;
-
-    /// <summary>Raised to show the list of words.</summary>
-    public event Action? WordsRequested;
-
-    /// <summary>Raised after closing, to show the welcome again.</summary>
+    /// <summary>Raised to show the welcome again. It changes some of these settings, so both cannot be open.</summary>
     public event Action? GuideRequested;
 
     /// <summary>Raised to open a page of the project in the browser.</summary>
@@ -60,20 +58,21 @@ public sealed class SettingsWindow : Window
     /// <summary>Raised while a shortcut waits for its new keys, which must not do anything else.</summary>
     public event Action<bool>? ChoosingShortcutChanged;
 
-    /// <summary>Raised when a shortcut has new keys. They act at once, without the save button.</summary>
+    /// <summary>Raised when a shortcut has new keys. </summary>
     public event Action<IReadOnlyDictionary<HotKeyCommand, Shortcut>>? ShortcutsChanged;
 
     /// <summary>Raised to show the licenses and credits.</summary>
     public event Action? NoticesRequested;
 
-    public SettingsWindow(
+    public SettingsPage(
         AppSettings settings,
         SettingsService settingsService,
         IReadOnlyList<string>? availableVoices = null,
         Func<string?, int, Task<SpeechResult>>? testVoice = null,
         IReadOnlyCollection<HotKeyCommand>? unavailableShortcuts = null,
         Func<Shortcut, bool>? isShortcutFree = null,
-        OptionalDictionaries? dictionaries = null)
+        OptionalDictionaries? dictionaries = null,
+        Func<Task<IReadOnlyList<string>>>? findVoices = null)
     {
         ArgumentNullException.ThrowIfNull(settings);
         ArgumentNullException.ThrowIfNull(settingsService);
@@ -82,23 +81,11 @@ public sealed class SettingsWindow : Window
         _dictionaries = dictionaries;
         _unavailableShortcuts = [.. unavailableShortcuts ?? []];
         _isShortcutFree = isShortcutFree;
-        var voices = (availableVoices ?? [])
-            .Where(name => !string.IsNullOrWhiteSpace(name))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToArray();
-        _hasVoices = voices.Length > 0;
-        // Every control writes to this copy; it is only saved with the button.
+        _voices = availableVoices ?? [];
+        _findVoices = findVoices;
+        // Every control writes to this copy, which is saved and applied a moment later.
         _settings = settings.NormalizedClone();
 
-        Title = $"{AppInfo.Name} · {UiText.Get("common.settings")}";
-        Width = 780;
-        Height = Math.Min(680, Math.Max(480, SystemParameters.WorkArea.Height - 32));
-        MinWidth = 700;
-        MinHeight = 480;
-        WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        FontFamily = new FontFamily("Segoe UI");
-        FontSize = 13.5;
-        Background = _pageBrush;
         Foreground = _textBrush;
 
         _feedback = new TextBlock
@@ -108,42 +95,55 @@ public sealed class SettingsWindow : Window
             VerticalAlignment = VerticalAlignment.Center,
             TextWrapping = TextWrapping.Wrap
         };
-        _previewPopup = new HoverPopup(_settings);
-        _previewTimer = new DispatcherTimer(DispatcherPriority.Background)
+        _feedbackBar = new Border
         {
+            BorderBrush = _lineBrush,
+            BorderThickness = new Thickness(0, 1, 0, 0),
+            Padding = new Thickness(28, 12, 28, 12),
+            Visibility = Visibility.Collapsed,
+            Child = _feedback
+        };
+        _changeTimer = new DispatcherTimer(DispatcherPriority.Background)
+        {
+            // Dragging a slider is one change.
             Interval = TimeSpan.FromMilliseconds(70)
         };
-        _previewTimer.Tick += (_, _) =>
-        {
-            _previewTimer.Stop();
-            _previewPopup.ApplySettings(_settings);
-        };
+        _changeTimer.Tick += (_, _) => ApplyChanges();
 
-        _restoreShortcuts = CreateQuietButton(UiText.Get("settings.shortcuts.restore"));
-        ApplyTheme();
-        Content = BuildLayout(voices);
+        ApplyColors();
+        Build(page: 0);
+        PreviewMouseDown += (_, _) => Say(null);
         PreviewKeyDown += (_, eventArgs) =>
         {
-            if (_choosingShortcut is { } command)
-            {
-                eventArgs.Handled = true;
-                ReadShortcut(command, eventArgs);
-                return;
-            }
-
-            if (eventArgs.Key != Key.Escape) return;
+            if (_choosingShortcut is not { } command) return;
             eventArgs.Handled = true;
-            Close();
-        };
-        Closed += (_, _) =>
-        {
-            ChooseShortcut(null);
-            _previewTimer.Stop();
-            _previewPopup.Close();
+            ReadShortcut(command, eventArgs);
         };
     }
 
-    private Grid BuildLayout(IReadOnlyList<string> voices)
+    // The user may come back from the page of Windows that installs the voices.
+    public override async void OnWindowActivated() => await FindNewVoicesAsync();
+
+    public override void OnLeft()
+    {
+        ChooseShortcut(null);
+        if (_changeTimer.IsEnabled) ApplyChanges();
+        _previewPopup.Close();
+    }
+
+    /// <summary>Writes the whole page, at first and when its language or the voices change.</summary>
+    private void Build(int page)
+    {
+        ChooseShortcut(null);
+        _shortcutRows.Clear();
+        _previewPopup?.Close();
+        _previewPopup = new HoverPopup(_settings);
+        _restoreShortcuts = CreateQuietButton(UiText.Get("settings.shortcuts.restore"));
+        if (_feedbackBar.Parent is Panel former) former.Children.Remove(_feedbackBar);
+        Content = BuildLayout(page);
+    }
+
+    private Grid BuildLayout(int openPage)
     {
         var navigation = new StackPanel { Width = 168, Margin = new Thickness(14, 18, 10, 18) };
         var pages = new Grid();
@@ -202,9 +202,10 @@ public sealed class SettingsWindow : Window
             AddWindowSection(sections);
         }, CreatePreview());
         if (_dictionaries is not null) AddPage(UiText.Get("dictionaries.title"), AddDictionaries);
-        AddPage(UiText.Get("settings.audio"), sections => AddAudioSection(sections, voices));
+        AddPage(UiText.Get("settings.audio"), AddAudioSection);
         AddPage(UiText.Get("settings.shortcuts"), AddShortcuts);
-        ((RadioButton)navigation.Children[0]).IsChecked = true;
+        _pages = [.. navigation.Children.Cast<RadioButton>()];
+        _pages[openPage].IsChecked = true;
 
         var root = new Grid();
         root.RowDefinitions.Add(new RowDefinition());
@@ -215,10 +216,9 @@ public sealed class SettingsWindow : Window
         var frame = new Border { BorderBrush = _lineBrush, BorderThickness = new Thickness(1, 0, 0, 0), Child = pages };
         Grid.SetColumn(frame, 1);
         root.Children.Add(frame);
-        var footer = BuildFooter();
-        Grid.SetRow(footer, 1);
-        Grid.SetColumnSpan(footer, 2);
-        root.Children.Add(footer);
+        Grid.SetRow(_feedbackBar, 1);
+        Grid.SetColumnSpan(_feedbackBar, 2);
+        root.Children.Add(_feedbackBar);
         return root;
     }
 
@@ -243,26 +243,18 @@ public sealed class SettingsWindow : Window
 
     private void AddGeneral(Panel sections)
     {
-        sections.Children.Add(CreateRow(
-            UiText.Get("settings.language"),
-            CreateCombo<string>(
-                _settings.Language ?? string.Empty,
-                value => _settings.Language = value.Length == 0 ? null : value,
-                null,
-                [(string.Empty, UiText.Get("settings.language.automatic")),
-                    .. UiText.FindAvailable().Select(language => (language.Code, language.Name))])));
+        _language = CreateCombo<string>(
+            _settings.Language ?? string.Empty,
+            value => _settings.Language = value.Length == 0 ? null : value,
+            null,
+            [(string.Empty, UiText.Get("settings.language.automatic")),
+                .. UiText.FindAvailable().Select(language => (language.Code, language.Name))]);
+        sections.Children.Add(CreateRow(UiText.Get("settings.language"), _language));
         sections.Children.Add(CreateToggle(
             UiText.Get("tray.startWithWindows"), null, _settings.StartWithWindows, value => _settings.StartWithWindows = value));
-        AddLink(sections, UiText.Get("words.title"), UiText.Get("settings.words.note"), () => WordsRequested?.Invoke());
         if (_dictionaries is not null)
         {
-            AddLink(sections, UiText.Get("settings.guide"), null, () =>
-            {
-                // The guide changes some of these settings, so both cannot be open.
-                if (!Save()) return;
-                Close();
-                GuideRequested?.Invoke();
-            });
+            AddLink(sections, UiText.Get("settings.guide"), null, () => GuideRequested?.Invoke());
         }
 
         sections.Children.Add(CreateSupport());
@@ -322,7 +314,6 @@ public sealed class SettingsWindow : Window
         sections.Children.Add(text);
     }
 
-    /// <summary>Downloading and deleting act at once, without the save button.</summary>
     private void AddDictionaries(Panel sections)
     {
         if (_dictionaries is null) return;
@@ -342,7 +333,7 @@ public sealed class SettingsWindow : Window
             _settings.HoverDelayMilliseconds,
             value => _settings.HoverDelayMilliseconds = value,
             DescribeDelay,
-            (350, UiText.Get("settings.delay.short")), (650, UiText.Get("settings.delay.normal")),
+            (AppSettings.MinimumHoverDelay, UiText.Get("settings.delay.minimum")), (350, UiText.Get("settings.delay.short")), (650, UiText.Get("settings.delay.normal")),
             (1000, UiText.Get("settings.delay.oneSecond")), (1500, DescribeDelay(1500)), (2000, DescribeDelay(2000)));
         delay.IsEnabled = _settings.EnableHoverLookup;
         sections.Children.Add(CreateToggle(
@@ -361,11 +352,40 @@ public sealed class SettingsWindow : Window
             DescribeHiding,
             (3, DescribeHiding(3)), (5, DescribeHiding(5)), (10, DescribeHiding(10)),
             (30, DescribeHiding(30)), (0, UiText.Get("settings.hide.never")))));
+        var level = CreateCombo(
+            _settings.HskLevel, value => _settings.HskLevel = value, null,
+            [.. Enumerable.Range(1, 6).Select(value => (value, $"HSK {value}"))]);
+        var levelRow = CreateRow(UiText.Get("settings.level"), level);
+        ComboBox? marks = null;
+        marks = CreateCombo(
+            _settings.Marks,
+            value =>
+            {
+                _settings.Marks = value;
+                RefreshMarks();
+            },
+            null,
+            (LiveTextMarks.All, UiText.Get("settings.marks.all")),
+            (LiveTextMarks.Saved, UiText.Get("settings.marks.saved")),
+            (LiveTextMarks.SavedOrAboveLevel, UiText.Get("settings.marks.level")));
         sections.Children.Add(CreateToggle(
             UiText.Get("settings.liveText"),
             UiText.Get("settings.liveText.note"),
             _settings.EnableLiveText,
-            value => _settings.EnableLiveText = value));
+            value =>
+            {
+                _settings.EnableLiveText = value;
+                RefreshMarks();
+            }));
+        sections.Children.Add(CreateRow(UiText.Get("settings.marks"), marks));
+        sections.Children.Add(levelRow);
+        void RefreshMarks()
+        {
+            marks!.IsEnabled = level.IsEnabled = _settings.EnableLiveText;
+            levelRow.Visibility = _settings.Marks == LiveTextMarks.SavedOrAboveLevel ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        RefreshMarks();
         sections.Children.Add(CreateHeading(UiText.Get("settings.quiet")));
         sections.Children.Add(CreateToggle(
             UiText.Get("settings.gameMode"),
@@ -394,6 +414,7 @@ public sealed class SettingsWindow : Window
                 {
                     _settings.ExcludedApplications.Remove(name);
                     ShowExcluded();
+                    ScheduleChange();
                 };
                 excluded.Children.Add(remove);
             }
@@ -411,7 +432,12 @@ public sealed class SettingsWindow : Window
         };
         open.DropDownClosed += (_, _) =>
         {
-            if (open.SelectedItem is Choice<string?> { Value: { } name }) _settings.ExcludedApplications.Add(name);
+            if (open.SelectedItem is Choice<string?> { Value: { } name })
+            {
+                _settings.ExcludedApplications.Add(name);
+                ScheduleChange();
+            }
+
             open.ItemsSource = new[] { prompt };
             open.SelectedItem = prompt;
             ShowExcluded();
@@ -437,13 +463,21 @@ public sealed class SettingsWindow : Window
             (HanziDisplayMode.Traditional, UiText.Get("settings.script.traditional")),
             (HanziDisplayMode.Both, UiText.Get("settings.script.simplifiedFirst")),
             (HanziDisplayMode.TraditionalFirst, UiText.Get("settings.script.traditionalFirst")))));
+        var above = CreateToggle(
+            UiText.Get("settings.pinyin.above"), null, _settings.PinyinAboveHanzi, value => _settings.PinyinAboveHanzi = value);
+        above.IsEnabled = _settings.PinyinMode != PinyinDisplayMode.Hidden;
         sections.Children.Add(CreateRow(UiText.Get("settings.pinyin"), CreateCombo(
             _settings.PinyinMode,
-            value => _settings.PinyinMode = value,
+            value =>
+            {
+                _settings.PinyinMode = value;
+                above.IsEnabled = value != PinyinDisplayMode.Hidden;
+            },
             null,
             (PinyinDisplayMode.ToneMarks, "nǐ hǎo"),
             (PinyinDisplayMode.ToneNumbers, "ni3 hao3"),
             (PinyinDisplayMode.Hidden, UiText.Get("settings.pinyin.hidden")))));
+        sections.Children.Add(above);
         sections.Children.Add(CreateRow(UiText.Get("settings.color"), CreateCombo(
             _settings.DifficultyColors,
             value => _settings.DifficultyColors = value,
@@ -461,16 +495,22 @@ public sealed class SettingsWindow : Window
     private void AddWindowSection(Panel sections)
     {
         sections.Children.Add(CreateHeading(UiText.Get("settings.window")));
-        sections.Children.Add(CreateRow(UiText.Get("settings.theme"), CreateCombo(
-            _settings.Theme,
-            value =>
-            {
-                _settings.Theme = value;
-                ApplyTheme();
-            },
-            null,
-            (AppTheme.Dark, UiText.Get("settings.theme.dark")), (AppTheme.Light, UiText.Get("settings.theme.light")), (AppTheme.Classic, UiText.Get("settings.theme.classic")))));
-        sections.Children.Add(CreateRow(UiText.Get("settings.accent"), CreateAccentPicker()));
+        // The colors are chosen in Windows, and these would do nothing.
+        if (ContrastTheme.IsOn) sections.Children.Add(CreateNote(UiText.Get("settings.contrast")));
+        else
+        {
+            sections.Children.Add(CreateRow(UiText.Get("settings.theme"), CreateCombo(
+                _settings.Theme,
+                value =>
+                {
+                    _settings.Theme = value;
+                    ApplyColors();
+                },
+                null,
+                (AppTheme.Dark, UiText.Get("settings.theme.dark")), (AppTheme.Light, UiText.Get("settings.theme.light")), (AppTheme.Classic, UiText.Get("settings.theme.classic")))));
+            sections.Children.Add(CreateRow(UiText.Get("settings.accent"), CreateAccentPicker()));
+        }
+
         sections.Children.Add(CreateRow(UiText.Get("settings.width"), CreateCombo(
             _settings.PopupWidth,
             value => _settings.PopupWidth = value,
@@ -480,17 +520,27 @@ public sealed class SettingsWindow : Window
         sections.Children.Add(CreateRow(UiText.Get("settings.textSize"), CreateSlider(
             UiText.Get("settings.textSize"), 0.75, 1.75, 0.05, _settings.FontScale,
             value => _settings.FontScale = value, value => $"{value:P0}")));
+        if (ContrastTheme.IsOn) return;
         sections.Children.Add(CreateRow(UiText.Get("settings.opacity"), CreateSlider(
             UiText.Get("settings.opacity"), AppSettings.MinimumPopupOpacity, 1, 0.01, _settings.PopupOpacity,
             value => _settings.PopupOpacity = value, value => $"{value:P0}")));
     }
 
-    private void AddAudioSection(Panel sections, IReadOnlyList<string> voices)
+    private void AddAudioSection(Panel sections)
     {
-        if (!_hasVoices)
+        if (_voices.Count == 0)
         {
-            sections.Children.Add(CreateNote(
-                UiText.Get("settings.audio.noVoice")));
+            sections.Children.Add(CreateNote(UiText.Get("settings.audio.noVoice")));
+            var add = new Button
+            {
+                Content = UiText.Get("settings.audio.addVoice"),
+                Padding = new Thickness(14, 7, 14, 7),
+                Margin = new Thickness(0, 12, 0, 0),
+                Cursor = Cursors.Hand
+            };
+            add.SetResourceReference(StyleProperty, "AccentButtonStyle");
+            add.Click += (_, _) => PageRequested?.Invoke(AppInfo.VoicesAddress);
+            sections.Children.Add(add);
             return;
         }
 
@@ -500,7 +550,7 @@ public sealed class SettingsWindow : Window
             _settings.SpeechVoiceName ?? string.Empty,
             value => _settings.SpeechVoiceName = value.Length == 0 ? null : value,
             name => name,
-            [(string.Empty, UiText.Get("settings.voice.automatic")), .. voices.Select(name => (name, name))])));
+            [(string.Empty, UiText.Get("settings.voice.automatic")), .. _voices.Select(name => (name, name))])));
         sections.Children.Add(CreateRow(UiText.Get("settings.speed"), CreateSlider(
             UiText.Get("settings.speed.name"), -5, 5, 1, _settings.SpeechRate,
             value => _settings.SpeechRate = (int)Math.Round(value), value => $"{value:+0;-0;0}")));
@@ -513,11 +563,11 @@ public sealed class SettingsWindow : Window
             try
             {
                 var result = await _testVoice(_settings.SpeechVoiceName, _settings.SpeechRate);
-                _feedback.Text = result.Success ? string.Empty : result.Message;
+                Say(result.Success ? null : result.Message);
             }
             catch (Exception exception)
             {
-                _feedback.Text = UiText.Get("settings.voice.testFailed", exception.Message);
+                Say(UiText.Get("settings.voice.testFailed", exception.Message));
             }
             finally
             {
@@ -580,6 +630,7 @@ public sealed class SettingsWindow : Window
         {
             (HotKeyCommand.Analyze, UiText.Get("settings.shortcuts.lookup")),
             (HotKeyCommand.SelectImage, UiText.Get("settings.shortcuts.image")),
+            (HotKeyCommand.Search, UiText.Get("search.title")),
             (HotKeyCommand.Pronounce, UiText.Get("popup.listen")),
             (HotKeyCommand.Settings, UiText.Get("common.settings")),
             (HotKeyCommand.Exit, UiText.Get("common.exit"))
@@ -608,6 +659,11 @@ public sealed class SettingsWindow : Window
         _restoreShortcuts.HorizontalAlignment = HorizontalAlignment.Right;
         _restoreShortcuts.Margin = new Thickness(0, 10, 0, 0);
         sections.Children.Add(_restoreShortcuts);
+        var keys = CreateToggle(
+            UiText.Get("settings.popupKeys"), UiText.Get("settings.popupKeys.note"),
+            _settings.PopupKeys, value => _settings.PopupKeys = value);
+        keys.Margin = new Thickness(0, 20, 0, 5);
+        sections.Children.Add(keys);
         ShowShortcuts();
     }
 
@@ -624,7 +680,7 @@ public sealed class SettingsWindow : Window
                 ? _shortcutProblem
                 : _unavailableShortcuts.Contains(command) ? UiText.Get("settings.shortcuts.taken", shortcut) : null;
             note.Text = problem ?? UiText.Get("settings.shortcuts.saved");
-            note.Foreground = problem is null ? _accentBrush : Brushes.IndianRed;
+            note.Foreground = problem is null ? _accentBrush : PopupPalette.WarningBrush;
             note.Visibility = problem is not null || _changedShortcut == command ? Visibility.Visible : Visibility.Collapsed;
         }
 
@@ -706,59 +762,49 @@ public sealed class SettingsWindow : Window
         ShowShortcuts();
     }
 
-    private Border BuildFooter()
+    /// <summary>Only for problems: the rest is seen in the window.</summary>
+    private void Say(string? message)
     {
-        var save = new Button { Content = UiText.Get("settings.save"), IsDefault = true, MinWidth = 96, Padding = new Thickness(14, 6, 14, 6) };
-        save.SetResourceReference(StyleProperty, "AccentButtonStyle");
-        save.Click += (_, _) =>
-        {
-            if (Save()) Close();
-        };
-        var apply = new Button { Content = UiText.Get("settings.apply"), MinWidth = 96, Padding = new Thickness(14, 6, 14, 6), Margin = new Thickness(0, 0, 8, 0) };
-        apply.Click += (_, _) =>
-        {
-            var language = UiText.Code;
-            if (!Save()) return;
-            _feedback.Text = UiText.Get("settings.applied");
-            if (UiText.Code != language) ReopenRequested?.Invoke();
-        };
-        PreviewMouseDown += (_, _) => _feedback.Text = string.Empty;
-        var cancel = CreateQuietButton(UiText.Get("settings.cancel"));
-        cancel.Margin = new Thickness(0, 0, 8, 0);
-        cancel.Click += (_, _) => Close();
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal };
-        buttons.Children.Add(cancel);
-        buttons.Children.Add(apply);
-        buttons.Children.Add(save);
-        DockPanel.SetDock(buttons, Dock.Right);
-        var content = new DockPanel();
-        content.Children.Add(buttons);
-        content.Children.Add(_feedback);
-        return new Border
-        {
-            BorderBrush = _lineBrush,
-            BorderThickness = new Thickness(0, 1, 0, 0),
-            Padding = new Thickness(28, 12, 28, 12),
-            Child = content
-        };
+        _feedback.Text = message ?? string.Empty;
+        _feedbackBar.Visibility = message is null ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    private bool Save()
+    private void ScheduleChange()
     {
-        if (!_settingsService.TrySave(_settings, out var error))
-        {
-            _feedback.Text = UiText.Get("settings.saveFailed", error);
-            return false;
-        }
+        _changeTimer.Stop();
+        _changeTimer.Start();
+    }
 
+    private void ApplyChanges()
+    {
+        _changeTimer.Stop();
+        _previewPopup.ApplySettings(_settings);
+        // Without the file, they last until the application closes.
+        Say(_settingsService.TrySave(_settings, out var error) ? null : UiText.Get("settings.saveFailed", error));
+        var language = UiText.Code;
         SettingsChanged?.Invoke(_settings.NormalizedClone());
-        return true;
+        if (UiText.Code == language || !IsVisible) return;
+        Build(page: 0);
+        // The arrow keys go on from the chosen language.
+        UpdateLayout();
+        _language!.Focus();
     }
 
-    private void SchedulePreview()
+    /// <summary>The user comes back from the page of Windows that installs them.</summary>
+    private async Task FindNewVoicesAsync()
     {
-        _previewTimer.Stop();
-        _previewTimer.Start();
+        if (_voices.Count > 0 || _findVoices is null) return;
+        var voices = await _findVoices();
+        if (voices.Count == 0 || _voices.Count > 0 || !IsVisible) return;
+        _voices = voices;
+        Build(Array.FindIndex(_pages, page => page.IsChecked == true));
+    }
+
+    public override bool RefreshTheme()
+    {
+        ApplyColors();
+        Build(Array.FindIndex(_pages, page => page.IsChecked == true));
+        return true;
     }
 
     private TextBlock CreateHeading(string text) => new()
@@ -809,23 +855,11 @@ public sealed class SettingsWindow : Window
 
     private CheckBox CreateToggle(string title, string? note, bool value, Action<bool> changed)
     {
-        var text = new StackPanel();
-        text.Children.Add(new TextBlock
-        {
-            Text = title, Foreground = _textBrush, TextWrapping = TextWrapping.Wrap
-        });
-        if (note is not null) text.Children.Add(CreateNote(note));
-        var checkBox = new CheckBox
-        {
-            Content = text,
-            IsChecked = value,
-            Margin = new Thickness(0, 5, 0, 5)
-        };
-        AutomationProperties.SetName(checkBox, title);
+        var checkBox = FlatControls.CreateSwitch(title, note, value, _textBrush, _mutedBrush, _accentBrush, _pageBrush);
         checkBox.Click += (_, _) =>
         {
             changed(checkBox.IsChecked == true);
-            SchedulePreview();
+            ScheduleChange();
         };
         return checkBox;
     }
@@ -850,7 +884,7 @@ public sealed class SettingsWindow : Window
         {
             if (combo.SelectedItem is not Choice<T> choice) return;
             changed(choice.Value);
-            SchedulePreview();
+            ScheduleChange();
         };
         return combo;
     }
@@ -889,9 +923,15 @@ public sealed class SettingsWindow : Window
         {
             if (combo.SelectedItem is not FontChoice choice) return;
             _settings.HanziFont = choice.Name;
-            SchedulePreview();
+            ScheduleChange();
         };
-        Loaded += async (_, _) => Fill(await Task.Run(ChineseFonts.FindInstalled));
+        async void FillInstalled(object sender, RoutedEventArgs eventArgs)
+        {
+            combo.Loaded -= FillInstalled;
+            Fill(await Task.Run(ChineseFonts.FindInstalled));
+        }
+
+        combo.Loaded += FillInstalled;
         return combo;
     }
 
@@ -928,7 +968,7 @@ public sealed class SettingsWindow : Window
         {
             label.Text = format(slider.Value);
             changed(slider.Value);
-            SchedulePreview();
+            ScheduleChange();
         };
         DockPanel.SetDock(label, Dock.Right);
         var editor = new DockPanel();
@@ -961,8 +1001,8 @@ public sealed class SettingsWindow : Window
             swatch.Checked += (_, _) =>
             {
                 _settings.AccentColor = color;
-                ApplyTheme();
-                SchedulePreview();
+                ApplyColors();
+                ScheduleChange();
             };
             picker.Children.Add(swatch);
         }
@@ -986,7 +1026,7 @@ public sealed class SettingsWindow : Window
         </ControlTemplate>
         """);
 
-    private void ApplyTheme()
+    private void ApplyColors()
     {
         var palette = PopupPalette.For(_settings.Theme);
         _pageBrush.Color = palette.Page;
@@ -994,64 +1034,7 @@ public sealed class SettingsWindow : Window
         _mutedBrush.Color = palette.Muted;
         _lineBrush.Color = palette.Line;
         _accentBrush.Color = PopupPalette.GetAccent(_settings);
-        ApplyTheme(this, _settings, _pageBrush, _textBrush);
-    }
-
-    internal static void ApplyTheme(Window window, AppSettings settings, Brush page, Brush text)
-    {
-        // The Fluent theme that ships with WPF draws the standard controls.
-#pragma warning disable WPF0001
-        window.ThemeMode = settings.Theme == AppTheme.Dark ? ThemeMode.Dark : ThemeMode.Light;
-#pragma warning restore WPF0001
-        // ThemeMode replaces the window background.
-        window.Background = page;
-        window.Foreground = text;
-
-        // Windows may paint the title bar with its own accent.
-        if (new WindowInteropHelper(window).Handle != IntPtr.Zero) PaintTitleBar(window, EventArgs.Empty);
-        window.SourceInitialized -= PaintTitleBar;
-        window.SourceInitialized += PaintTitleBar;
-
-        // The theme paints checks, sliders and buttons with the accent of Windows.
-        var accent = PopupPalette.GetAccent(settings);
-        foreach (var (key, brush) in FindAccentBrushes(window.Resources, accent).ToArray()) window.Resources[key] = brush;
-    }
-
-    private static void PaintTitleBar(object? sender, EventArgs eventArgs)
-    {
-        if (sender is Window { Background: SolidColorBrush { Color: var page }, Foreground: SolidColorBrush { Color: var text } } window)
-            NativeMethods.SetTitleBarColors(new WindowInteropHelper(window).Handle, (page.R, page.G, page.B), (text.R, text.G, text.B));
-    }
-
-    /// <summary>The brushes with the accent of Windows, painted with another one.</summary>
-    private static IEnumerable<(object Key, Brush Brush)> FindAccentBrushes(ResourceDictionary resources, Color accent)
-    {
-        Color[] system =
-        [
-            SystemColors.AccentColor, SystemColors.AccentColorLight1, SystemColors.AccentColorLight2, SystemColors.AccentColorLight3,
-            SystemColors.AccentColorDark1, SystemColors.AccentColorDark2, SystemColors.AccentColorDark3
-        ];
-        bool IsAccent(Color color) => Array.Exists(system, found => (found.R, found.G, found.B) == (color.R, color.G, color.B));
-        foreach (var dictionary in resources.MergedDictionaries)
-        {
-            foreach (var found in FindAccentBrushes(dictionary, accent)) yield return found;
-            foreach (var key in dictionary.Keys)
-            {
-                switch (dictionary[key])
-                {
-                    case SolidColorBrush { Color: var color } brush when IsAccent(color):
-                        yield return (key, new SolidColorBrush(Color.FromArgb((byte)(color.A * brush.Opacity), accent.R, accent.G, accent.B)));
-                        break;
-                    // The line below a text box that has the keyboard.
-                    case GradientBrush gradient when gradient.GradientStops.Any(stop => IsAccent(stop.Color)):
-                        var painted = gradient.Clone();
-                        foreach (var stop in painted.GradientStops.Where(stop => IsAccent(stop.Color)))
-                            stop.Color = Color.FromArgb(stop.Color.A, accent.R, accent.G, accent.B);
-                        yield return (key, painted);
-                        break;
-                }
-            }
-        }
+        Foreground = _textBrush;
     }
 
     private static readonly ControlTemplate PageTemplate = (ControlTemplate)XamlReader.Parse("""

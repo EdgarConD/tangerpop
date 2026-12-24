@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using ChineseView.Models;
 using Sdcb.SimdPaddleOCR;
 using Sdcb.SimdPaddleOCR.Models.ChineseV6Small;
+using Sdcb.SimdPaddleOCR.Models.ChineseV6Tiny;
 
 namespace ChineseView.Services;
 
@@ -18,6 +19,8 @@ public sealed class PaddleOcrRecognitionService : IOcrRecognitionService
     private const int DetectionSize = 2560;
     // The lines are read by two workers.
     private const int MaximumSessions = 2;
+    // More threads find the lines a little sooner, but use the processor more for the same work.
+    private static readonly int DetectionThreads = Math.Clamp(Environment.ProcessorCount / 2, 1, 6);
     private static readonly PaddleOcrRunOptions RunOptions = new() { ReturnCtcAlignment = true };
     private readonly SemaphoreSlim _runLock = new(1, 1);
     private readonly object _stateLock = new();
@@ -27,6 +30,9 @@ public sealed class PaddleOcrRecognitionService : IOcrRecognitionService
 
     private PaddleOcrModelSet? _models;
     private PaddleOcrAll? _engine;
+    // The tiny model only tells which lines of the screen may be in Chinese.
+    private PaddleOcrModelSet? _quickModels;
+    private PaddleOcrAll? _quickEngine;
     // Kept between readings, because each capture of a monitor takes several megabytes.
     private byte[] _pixels = [];
     private string? _unavailabilityReason;
@@ -107,7 +113,7 @@ public sealed class PaddleOcrRecognitionService : IOcrRecognitionService
             await Task.Run(() =>
             {
                 var engine = EnsureEngine();
-                if (!_isWarm) ScreenLineRecognizer.WarmUp(engine);
+                if (!_isWarm) ScreenLineRecognizer.WarmUp(engine, _quickEngine!);
                 _isWarm = true;
             }, cancellationToken).ConfigureAwait(false);
         }
@@ -224,6 +230,10 @@ public sealed class PaddleOcrRecognitionService : IOcrRecognitionService
             _engine = null;
             _models?.Dispose();
             _models = null;
+            _quickEngine?.Dispose();
+            _quickEngine = null;
+            _quickModels?.Dispose();
+            _quickModels = null;
             _pixels = [];
         }
     }
@@ -238,7 +248,7 @@ public sealed class PaddleOcrRecognitionService : IOcrRecognitionService
         var engine = EnsureEngine();
         var pixels = CopyBgrPixels(image, out var stride);
         return _screenRecognizer.Read(
-            engine, pixels, image.Width, image.Height, stride, cancellationToken, focus, lineRead);
+            engine, _quickEngine!, pixels, image.Width, image.Height, stride, cancellationToken, focus, lineRead);
     }
 
     private OcrRecognitionResult RecognizeCore(
@@ -316,8 +326,19 @@ public sealed class PaddleOcrRecognitionService : IOcrRecognitionService
             try
             {
                 _models ??= PaddleOcrModelSet.Load(ChineseV6SmallModels.Default);
+                _quickModels ??= PaddleOcrModelSet.Load(ChineseV6TinyModels.Default);
+                _quickEngine ??= new PaddleOcrAll(_quickModels, new PaddleOcrOptions
+                {
+                    // Without these, it would load Vulkan and the graphics driver, some 60 MB that stay.
+                    UseDirectionClassification = false,
+                    DetIntraOpThreads = 1,
+                    Detector = new() { MaxPooledSessions = 1, Backend = OcrBackend.Cpu },
+                    Classifier = new() { MaxPooledSessions = 1, Backend = OcrBackend.Cpu },
+                    Recognizer = new() { MaxPooledSessions = MaximumSessions, Backend = OcrBackend.Cpu }
+                });
                 _engine = new PaddleOcrAll(_models, new PaddleOcrOptions
                 {
+                    DetIntraOpThreads = DetectionThreads,
                     // Needed for vertical text: columns are turned sideways to be
                     // read, and this step puts the upside-down ones right.
                     UseDirectionClassification = true,

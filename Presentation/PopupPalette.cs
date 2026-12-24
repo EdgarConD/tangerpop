@@ -12,7 +12,11 @@ internal readonly record struct PopupPalette(
     /// <summary>The mark over other applications, which can be of any color.</summary>
     private static readonly Color DefaultMark = Color.FromRgb(222, 107, 42);
 
-    public static PopupPalette For(AppTheme theme) => theme switch
+    public static PopupPalette For(AppTheme theme) => ContrastTheme.Current is var (page, text, link)
+        ? new PopupPalette(page, page, text, text, text, text, link)
+        : ForTheme(theme);
+
+    private static PopupPalette ForTheme(AppTheme theme) => theme switch
     {
         AppTheme.Light => new PopupPalette(
             Color.FromRgb(255, 255, 255),
@@ -40,14 +44,20 @@ internal readonly record struct PopupPalette(
             Color.FromRgb(255, 184, 138))
     };
 
+    public bool IsDark => GetLuminance(Background) < 0.5;
+
+    /// <summary>For what went wrong. The text already says it, so a contrast theme does not need the color.</summary>
+    public static Brush WarningBrush => ContrastTheme.Current is { } contrast ? new SolidColorBrush(contrast.Text) : Brushes.IndianRed;
+
     /// <summary>The chosen accent, dark enough to be read. The original one has a color for each theme.</summary>
     public static Color GetAccent(AppSettings settings)
     {
         var palette = For(settings.Theme);
-        return IsDefault(settings) ? palette.Accent : palette.GetReadable(Parse(settings));
+        return ContrastTheme.IsOn || IsDefault(settings) ? palette.Accent : palette.GetReadable(Parse(settings));
     }
 
-    public static Color GetMark(AppSettings settings) => IsDefault(settings) ? DefaultMark : Parse(settings);
+    public static Color GetMark(AppSettings settings) =>
+        ContrastTheme.Current?.Link ?? (IsDefault(settings) ? DefaultMark : Parse(settings));
 
     private static bool IsDefault(AppSettings settings) =>
         string.Equals(settings.AccentColor, AppSettings.DefaultAccentColor, StringComparison.OrdinalIgnoreCase);
@@ -57,6 +67,7 @@ internal readonly record struct PopupPalette(
     /// <summary>Darkens a color for small text until it can be read on a light background.</summary>
     public Color GetReadable(Color color)
     {
+        if (ContrastTheme.IsOn) return Text;
         var background = GetLuminance(Background);
         if (background < 0.5) return color;
         while ((background + 0.05) / (GetLuminance(color) + 0.05) < 4.5)

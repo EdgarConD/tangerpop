@@ -35,8 +35,10 @@ pinyin and meaning next to it. Everything runs on your computer.
 - **Your way:** simplified or traditional, fonts, colors by tone or level, themes and shortcuts.
 - **Private.** No accounts and no tracking. It only uses the internet to download the dictionaries you choose.
 
+<p align="center"><img src="docs/images/home.jpg" alt="The first section, with the search, the saved words, the new words of the last seven days and the main switches" width="80%"></p>
+
 <p align="center">
-  <img src="docs/images/words.png" alt="My words, with the level, the number of lookups and the sentence of each word" width="49%">
+  <img src="docs/images/words.png" alt="The words, with the level, the number of lookups and the sentence of each word" width="49%">
   <img src="docs/images/settings.png" alt="The appearance settings, with a preview of the pop-up" width="49%">
 </p>
 
@@ -50,7 +52,7 @@ You need Windows 11, or Windows 10 version 2004 or later, 64-bit.
    choose **More info → Run anyway**.
 3. Follow the welcome guide, point at a Chinese word and press `Ctrl + Shift + D`.
 
-To hear the words you need a Chinese voice, which you can add in the Windows language settings.
+To hear the words you need a Chinese voice. If you have none, **Settings → Audio** opens the page of Windows that adds it.
 
 ## Shortcuts
 
@@ -58,25 +60,31 @@ To hear the words you need a Chinese voice, which you can add in the Windows lan
 |---|---|
 | `Ctrl + Shift + D` | Look up the word under the cursor, or close the pop-up |
 | `Ctrl + Shift + O` | Choose text in an image |
+| `Ctrl + Shift + E` | Search for a word |
 | `Ctrl + Shift + A` | Hear the last word |
 | `Ctrl + Shift + S` | Settings |
 | `Ctrl + Shift + Q` | Exit |
 
-You can change them in **Settings → Shortcuts**. Closing a window does not exit Tangerpop: it stays next to the clock,
-where you can also pause it.
+You can change them in **Settings → Shortcuts**. Closing the window does not exit Tangerpop: it stays next to the clock,
+and a click on its icon opens the window again.
 
 ## Using it
 
 **The pop-up.** At the top right you can hear the word, see examples and save it with the star. `⋯` opens the characters,
-the stroke order, and **Adjust**, to choose another word of the same text. `Ctrl + Shift + D` on an English word
+the stroke order, and **Other actions…**, where **Adjust** chooses another word of the same text. While it is open, `Esc`
+closes it, `1` listens, `2` saves the word and `3` shows the examples. `Ctrl + Shift + D` on an English word
 finds Chinese words with that meaning.
 
-**Without shortcuts.** In **Settings → Lookup**, turn on **Look up when the cursor stops**. **Game mode** hides the marks
+**Search.** `Ctrl + Shift + E` finds words that are not on the screen. Write characters, pinyin with or without tones
+(`pengyou`, `peng2 you`, `péngyou`) or English, or paste a whole sentence.
+
+**Without shortcuts.** In **Settings → Lookup**, turn on **Look up when the cursor stops**. You can mark only your saved
+words, or also the ones above your HSK level. **Game mode** hides the marks
 and the automatic lookups while an application fills the screen, and you can exclude applications.
 
-**Anki.** In **My words**, choose the words and press **Send to Anki**. With the
+**Anki.** In **Words**, choose the words and press **Send to Anki**. With the
 [AnkiConnect](https://ankiweb.net/shared/info/2055492159) add-on they are added without asking. Without Anki on your
-computer, **Save file** creates an `.apkg` for another computer or a phone. Your own decks arrive as subdecks.
+computer, **Export** creates an `.apkg` for another computer or a phone. Your own decks arrive as subdecks.
 
 ## Languages
 

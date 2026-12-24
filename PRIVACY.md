@@ -9,6 +9,9 @@ its author receives nothing about you or about what you read.
 - **The screen**, to find Chinese text in images and paused videos. By default, Tangerpop looks at the monitor where the
   cursor is while the screen is still, and marks the Chinese text. You can turn this off in **Settings → Lookup** or in
   the tray menu, pause Tangerpop, or exclude applications.
+- **A few keys while the pop-up is open**, since version 0.9.3. `Esc`, `1`, `2` and `3` act on it for up to 15 seconds.
+  Meanwhile, Tangerpop checks whether you start to type, only to give those keys back to your application. It does not
+  keep or send what you type. You can turn this off in **Settings → Shortcuts**.
 
 Screen captures stay in memory. They are not saved to a file or sent anywhere, and the text recognition runs on
 your computer.
@@ -22,13 +25,13 @@ usual folder:
 | File | Contents |
 |---|---|
 | `words.sqlite3` | The words you looked up or saved, when, how often, your decks and **the sentence where each word was** |
-| `settings.json` | Your settings, with the names of the applications you excluded |
+| `settings.json` | Your settings, with your HSK level and the names of the applications you excluded |
 | `dictionary.sqlite3`, `dictionaries` | The dictionaries |
 
 If you choose **Start with Windows**, Tangerpop also writes its path in the list of programs that Windows starts.
 
-The history is on from the start. You can pause it or delete it in the `⋯` menu of **My words**. The files are not
-encrypted, so anyone with access to your Windows account can open them.
+The history is on from the start. You can pause it or delete it in the `⋯` menu of **Words**, which was
+**My words** before version 0.9.4. The files are not encrypted, so anyone with access to your Windows account can open them.
 
 When you uninstall the copy from GitHub, it asks whether to delete this folder too. Uninstalling the copy from the Microsoft
 Store deletes its private folder **without asking**, so send the words that you want to keep to Anki first. It does not delete
@@ -41,6 +44,7 @@ the usual folder.
   any website, they can see your IP address.
 - **Send feedback** and **Support the project** open GitHub and Ko-fi in your browser. Tangerpop adds
   nothing to them, and their own privacy policies apply.
+- **Add a voice** opens the settings of Windows, which download the voice from Microsoft if you add one.
 
 It does not look for updates. The Microsoft Store updates its own copy.
 

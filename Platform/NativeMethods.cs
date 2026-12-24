@@ -27,6 +27,41 @@ internal static class NativeMethods
         }
     }
 
+    internal const uint SourceCopy = 0x00CC0020;
+
+    [DllImport("user32.dll", SetLastError = true)]
+    internal static extern IntPtr GetDC(IntPtr window);
+
+    [DllImport("user32.dll")]
+    internal static extern int ReleaseDC(IntPtr window, IntPtr context);
+
+    [DllImport("gdi32.dll", SetLastError = true)]
+    internal static extern IntPtr CreateCompatibleDC(IntPtr context);
+
+    [DllImport("gdi32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool DeleteDC(IntPtr context);
+
+    [DllImport("gdi32.dll", SetLastError = true)]
+    internal static extern IntPtr CreateDIBSection(
+        IntPtr context, ref BitmapHeader header, uint usage, out IntPtr pixels, IntPtr section, uint offset);
+
+    [DllImport("gdi32.dll")]
+    internal static extern IntPtr SelectObject(IntPtr context, IntPtr handle);
+
+    [DllImport("gdi32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool DeleteObject(IntPtr handle);
+
+    [DllImport("gdi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool BitBlt(
+        IntPtr target, int x, int y, int width, int height, IntPtr source, int sourceX, int sourceY, uint operation);
+
+    [DllImport("gdi32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool GdiFlush();
+
     [DllImport("user32.dll")]
     internal static extern short GetAsyncKeyState(int virtualKey);
 
@@ -64,6 +99,10 @@ internal static class NativeMethods
 
     [DllImport("user32.dll")]
     internal static extern IntPtr WindowFromPoint(NativePoint point);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool SetForegroundWindow(IntPtr windowHandle);
 
     [DllImport("user32.dll", EntryPoint = "FindWindowExW", CharSet = CharSet.Unicode)]
     internal static extern IntPtr FindWindowEx(IntPtr parent, IntPtr previous, string className, string? title);
@@ -104,6 +143,20 @@ internal static class NativeMethods
         var length = ToUnicodeEx(virtualKey, 0, state, text, text.Length, KeepKeyboardState, GetKeyboardLayout(0));
         return length < 0 || (length > 0 && !char.IsControl(text[0]));
     }
+
+    /// <summary>Changes each traditional character for its simplified form. The text keeps its length.</summary>
+    internal static string ToSimplified(string text)
+    {
+        const uint SimplifiedChinese = 0x02000000;
+        var result = new char[text.Length];
+        var length = LCMapStringEx("zh-CN", SimplifiedChinese, text, text.Length, result, result.Length, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+        return length == text.Length ? new string(result) : text;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    private static extern int LCMapStringEx(
+        string locale, uint flags, string source, int sourceLength, [Out] char[] destination, int destinationLength,
+        IntPtr version, IntPtr reserved, IntPtr sortHandle);
 
     [DllImport("user32.dll")]
     private static extern IntPtr GetKeyboardLayout(uint threadId);
@@ -205,6 +258,23 @@ internal static class NativeMethods
 
         internal int X;
         internal int Y;
+    }
+
+    /// <summary>BITMAPINFOHEADER.</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct BitmapHeader
+    {
+        internal uint Size;
+        internal int Width;
+        internal int Height;
+        internal ushort Planes;
+        internal ushort BitCount;
+        internal uint Compression;
+        internal uint ImageSize;
+        internal int HorizontalResolution;
+        internal int VerticalResolution;
+        internal uint ColorsUsed;
+        internal uint ColorsImportant;
     }
 
     [StructLayout(LayoutKind.Sequential)]

@@ -7,6 +7,7 @@ public enum HotKeyCommand
 {
     Analyze,
     SelectImage,
+    Search,
     Pronounce,
     Settings,
     Exit
@@ -22,10 +23,15 @@ public sealed record Shortcut(ModifierKeys Modifiers, Key Key)
     {
         [HotKeyCommand.Analyze] = CreateDefault(Key.D),
         [HotKeyCommand.SelectImage] = CreateDefault(Key.O),
+        [HotKeyCommand.Search] = CreateDefault(Key.E),
         [HotKeyCommand.Pronounce] = CreateDefault(Key.A),
         [HotKeyCommand.Settings] = CreateDefault(Key.S),
         [HotKeyCommand.Exit] = CreateDefault(Key.Q)
     };
+
+    /// <summary>For the search, when the user already gave its keys to something else before it existed.</summary>
+    public static IEnumerable<Shortcut> SearchAlternatives =>
+        new[] { Key.F, Key.Y, Key.U, Key.H, Key.J, Key.K }.Select(CreateDefault);
 
     /// <summary>
     /// Whether other applications can spare it. With a single modifier, a letter would take away the copy or the

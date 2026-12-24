@@ -55,6 +55,8 @@ public sealed class WordCard : INotifyPropertyChanged
 
     public int? HskLevel => _difficulty?.HskLevel;
 
+    public string? HskLabel => _difficulty?.HskLabel;
+
     public string Pinyin => string.Join(" / ", _readings.Value
         .Take(MaximumPronunciations).Select(reading => PinyinFormatter.Format(reading.Pinyin)));
 

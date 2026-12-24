@@ -40,6 +40,14 @@ public enum DifficultyColorMode
     Tone
 }
 
+/// <summary>Which Chinese words of the screen are marked.</summary>
+public enum LiveTextMarks
+{
+    All,
+    Saved,
+    SavedOrAboveLevel
+}
+
 public enum LexicalSelectionMode
 {
     ContainingCharacter,
@@ -90,9 +98,12 @@ public sealed class AppSettings
 
     public double PopupOpacity { get; set; } = 0.96;
 
-    public int AutoHideSeconds { get; set; } = 5;
+    public int AutoHideSeconds { get; set; } = 3;
 
     public PinyinDisplayMode PinyinMode { get; set; } = PinyinDisplayMode.ToneMarks;
+
+    /// <summary>Puts each syllable over its character, instead of below the word.</summary>
+    public bool PinyinAboveHanzi { get; set; } = true;
 
     public HanziDisplayMode HanziDisplay
     {
@@ -118,7 +129,10 @@ public sealed class AppSettings
 
     public bool EnableHoverLookup { get; set; }
 
-    public int HoverDelayMilliseconds { get; set; } = 650;
+    /// <summary>Below this, a cursor that only slows down would look up words.</summary>
+    public const int MinimumHoverDelay = 200;
+
+    public int HoverDelayMilliseconds { get; set; } = MinimumHoverDelay;
 
     public int SpeechRate { get; set; }
 
@@ -131,6 +145,11 @@ public sealed class AppSettings
 
     /// <summary>Reads the screen while it is still and marks the Chinese text.</summary>
     public bool EnableLiveText { get; set; } = true;
+
+    public LiveTextMarks Marks { get; set; }
+
+    /// <summary>The highest HSK level that the user knows. Only the marks use it.</summary>
+    public int HskLevel { get; set; } = 1;
 
     /// <summary>Nothing appears by itself while an application fills the screen.</summary>
     public bool GameMode { get; set; }
@@ -152,6 +171,9 @@ public sealed class AppSettings
 
     /// <summary>The shortcuts that are not the original ones, by the name of what they do.</summary>
     public Dictionary<string, string> Shortcuts { get; set; } = [];
+
+    /// <summary>Esc and some numbers act on the popup while it is open.</summary>
+    public bool PopupKeys { get; set; } = true;
 
     /// <summary>Whether the main form of a word is the traditional one.</summary>
     [JsonIgnore]
@@ -189,6 +211,7 @@ public sealed class AppSettings
             PopupOpacity = PopupOpacity,
             AutoHideSeconds = AutoHideSeconds,
             PinyinMode = PinyinMode,
+            PinyinAboveHanzi = PinyinAboveHanzi,
             HanziDisplay = HanziDisplay,
             ShowHskLevel = ShowHskLevel,
             ShowFrequency = ShowFrequency,
@@ -201,6 +224,8 @@ public sealed class AppSettings
             LexicalSelection = LexicalSelection,
             EnableOcrFallback = EnableOcrFallback,
             EnableLiveText = EnableLiveText,
+            Marks = Marks,
+            HskLevel = HskLevel,
             GameMode = GameMode,
             ExcludedApplications = [.. ExcludedApplications ?? []],
             KeepHistory = KeepHistory,
@@ -208,14 +233,22 @@ public sealed class AppSettings
             EnableOcrSelectionOverlay = EnableOcrSelectionOverlay,
             OcrQuality = OcrQuality,
             SpeechVoiceName = SpeechVoiceName,
+            PopupKeys = PopupKeys,
             Shortcuts = new Dictionary<string, string>(Shortcuts ?? [])
         };
     }
 
     /// <summary>The keys of everything that has a shortcut.</summary>
-    public IReadOnlyDictionary<HotKeyCommand, Shortcut> GetShortcuts() => Shortcut.Defaults.ToDictionary(
-        original => original.Key,
-        original => Shortcut.Parse(Shortcuts?.GetValueOrDefault(original.Key.ToString())) ?? original.Value);
+    public IReadOnlyDictionary<HotKeyCommand, Shortcut> GetShortcuts()
+    {
+        var shortcuts = Shortcut.Defaults.ToDictionary(
+            original => original.Key,
+            original => Shortcut.Parse(Shortcuts?.GetValueOrDefault(original.Key.ToString())) ?? original.Value);
+        bool IsUsed(Shortcut shortcut) => shortcuts.Any(other => other.Key != HotKeyCommand.Search && other.Value == shortcut);
+        if (IsUsed(shortcuts[HotKeyCommand.Search]))
+            shortcuts[HotKeyCommand.Search] = Shortcut.SearchAlternatives.First(shortcut => !IsUsed(shortcut));
+        return shortcuts;
+    }
 
     public void SetShortcut(HotKeyCommand command, Shortcut shortcut)
     {
@@ -267,6 +300,11 @@ public sealed class AppSettings
             LexicalSelection = LexicalSelectionMode.ContainingCharacter;
         }
 
+        if (!Enum.IsDefined(Marks))
+        {
+            Marks = LiveTextMarks.All;
+        }
+
         if (!Enum.IsDefined(OcrQuality))
         {
             OcrQuality = OcrQualityMode.Balanced;
@@ -285,7 +323,8 @@ public sealed class AppSettings
         PopupOpacity = NormalizeFinite(PopupOpacity, 0.96, MinimumPopupOpacity, 1.0);
         AutoHideSeconds = Math.Clamp(AutoHideSeconds, 0, 60);
         SpeechRate = Math.Clamp(SpeechRate, -5, 5);
-        HoverDelayMilliseconds = Math.Clamp(HoverDelayMilliseconds, 300, 2000);
+        HskLevel = Math.Clamp(HskLevel, 1, 6);
+        HoverDelayMilliseconds = Math.Clamp(HoverDelayMilliseconds, MinimumHoverDelay, 2000);
         ExcludedApplications = (ExcludedApplications ?? [])
             .Where(name => !string.IsNullOrWhiteSpace(name))
             .Select(name => name.Trim())

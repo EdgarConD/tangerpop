@@ -110,7 +110,7 @@ public sealed class StartNotice : Window
             Left = area.Right - ActualWidth - Gap;
             Top = area.Bottom - ActualHeight - Gap;
             _timer.Start();
-            if (SystemParameters.ClientAreaAnimation)
+            if (Motion.IsOn)
                 BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(250)));
         };
     }
@@ -118,7 +118,7 @@ public sealed class StartNotice : Window
     private void Leave()
     {
         _timer.Stop();
-        if (!SystemParameters.ClientAreaAnimation)
+        if (!Motion.IsOn)
         {
             Close();
             return;

@@ -66,6 +66,8 @@ public sealed class OcrSelectionOverlay : Window
         Height = map.ScreenBounds.Height;
         var accent = PopupPalette.GetMark(settings);
         _surface = new MapSurface(this, accent);
+        var contrast = ContrastTheme.Current;
+        var toolbarText = new SolidColorBrush(contrast?.Text ?? Colors.White);
         _surface.MouseMove += OnMapMouseMove;
         _surface.MouseLeftButtonDown += OnMapMouseDown;
         _surface.MouseLeftButtonUp += OnMapMouseUp;
@@ -74,24 +76,24 @@ public sealed class OcrSelectionOverlay : Window
         _feedback = new TextBlock
         {
             Text = UiText.Get("selection.start"),
-            Foreground = Brushes.White,
+            Foreground = toolbarText,
             FontSize = 12,
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 0, 0, 6)
         };
-        _copyButton = CreateButton(UiText.Get("selection.copy"));
+        _copyButton = CreateButton(UiText.Get("selection.copy"), toolbarText);
         _copyButton.IsEnabled = false;
         _copyButton.Click += (_, _) => CopySelection();
-        _lookupSelectionButton = CreateButton(UiText.Get("selection.lookup"));
+        _lookupSelectionButton = CreateButton(UiText.Get("selection.lookup"), toolbarText);
         _lookupSelectionButton.IsEnabled = false;
         _lookupSelectionButton.Click += (_, _) =>
         {
             if (!string.IsNullOrWhiteSpace(SelectedText))
                 SelectionLookupRequested?.Invoke(SelectedText, _selectionOrigin);
         };
-        var closeButton = CreateButton(UiText.Get("common.exit"));
+        var closeButton = CreateButton(UiText.Get("common.exit"), toolbarText);
         closeButton.Click += (_, _) => Close();
-        var hideControlsButton = CreateButton(UiText.Get("selection.hide"));
+        var hideControlsButton = CreateButton(UiText.Get("selection.hide"), toolbarText);
         closeButton.ToolTip = "Esc";
         hideControlsButton.ToolTip = UiText.Get("selection.hide.tip");
         var actions = new WrapPanel { Margin = new Thickness(-8, 0, -8, 0) };
@@ -107,7 +109,9 @@ public sealed class OcrSelectionOverlay : Window
             Padding = new Thickness(14, 10, 14, 10),
             Margin = new Thickness(14),
             CornerRadius = new CornerRadius(12),
-            Background = new SolidColorBrush(Color.FromArgb(245, 27, 30, 37)),
+            Background = new SolidColorBrush(contrast?.Page ?? Color.FromArgb(245, 27, 30, 37)),
+            BorderBrush = toolbarText,
+            BorderThickness = new Thickness(contrast is null ? 0 : 1),
             HorizontalAlignment = HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Top,
             Child = toolbarContent
@@ -337,10 +341,10 @@ public sealed class OcrSelectionOverlay : Window
         }
     }
 
-    private static Button CreateButton(string label)
+    private static Button CreateButton(string label, Brush text)
     {
         var button = FlatControls.CreateButton(label);
-        button.Foreground = Brushes.White;
+        button.Foreground = text;
         button.FontSize = 12.5;
         return button;
     }
@@ -351,9 +355,9 @@ public sealed class OcrSelectionOverlay : Window
     private sealed class MapSurface(OcrSelectionOverlay owner, Color accent) : FrameworkElement
     {
         private readonly Brush _regionFill = FrozenBrush(accent, 18);
-        private readonly Brush _hoverFill = FrozenBrush(accent, 90);
-        private readonly Brush _selectionFill = FrozenBrush(accent, 115);
-        private readonly Pen _border = new(FrozenBrush(accent, 155), 0.8);
+        private readonly Brush _hoverFill = FrozenBrush(accent, ContrastTheme.IsOn ? (byte)50 : (byte)90);
+        private readonly Brush _selectionFill = FrozenBrush(accent, ContrastTheme.IsOn ? (byte)70 : (byte)115);
+        private readonly Pen _border = new(FrozenBrush(accent, ContrastTheme.IsOn ? (byte)255 : (byte)155), ContrastTheme.IsOn ? 2 : 0.8);
         private readonly IReadOnlyList<OcrSelectionHighlight> _ambientHighlights =
             SelectAmbientHighlights(owner._selection.Highlights);
         private DrawingGroup? _staticLayer;
