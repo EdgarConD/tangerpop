@@ -20,6 +20,8 @@
 Tangerpop reads the word under your cursor in web pages, documents, images, paused videos and games, and shows its
 pinyin and meaning next to it. Everything runs on your computer.
 
+https://github.com/user-attachments/assets/3ea63c82-d1cd-4c3c-862f-0a6e866831be
+
 > **This is a beta.** It works, but few people have tried it yet. If something fails, please
 > [tell us](https://github.com/EdgarConD/tangerpop/issues/new/choose).
 
