@@ -11,7 +11,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/EdgarConD/tangerpop/releases">Download</a> ·
+  <strong><a href="https://apps.microsoft.com/detail/9nfwp971n70h">Get it from the Microsoft Store</a></strong> ·
+  <a href="https://github.com/EdgarConD/tangerpop/releases">Installer</a> ·
   <a href="PRIVACY.md">Privacy</a> ·
   <a href="CONTRIBUTING.md">Contribute</a> ·
   <a href="README.es.md">Español</a>
@@ -28,8 +29,6 @@ https://github.com/user-attachments/assets/3ea63c82-d1cd-4c3c-862f-0a6e866831be
 <p align="center"><img src="docs/images/popup.png" alt="The pop-up of 女朋友, with its pinyin, its meaning, example sentences and the meaning of each character" width="440"></p>
 
 **[Watch the demo](https://www.youtube.com/watch?v=8ayfr53Fm74)** · **[YouTube channel](https://www.youtube.com/@EdgarConD-Dev)**
-
-
 
 ## Features
 
@@ -52,11 +51,19 @@ https://github.com/user-attachments/assets/3ea63c82-d1cd-4c3c-862f-0a6e866831be
 
 You need Windows 11, or Windows 10 version 2004 or later, 64-bit.
 
+**[Get it from the Microsoft Store](https://apps.microsoft.com/detail/9nfwp971n70h).** This is the easiest way:
+Windows shows no warning and keeps it up to date. Then follow the welcome guide, point at a Chinese word and press
+`Ctrl + Shift + D`.
+
+**Or use the installer**, which gets each new version first:
+
 1. Download `Tangerpop-<version>-setup.exe` from [Releases](https://github.com/EdgarConD/tangerpop/releases) and
    open it. It takes about 100 MB to download, includes everything it needs and does not ask for administrator rights.
 2. The installer is not digitally signed yet, so Windows may show a warning. If you downloaded it from this page,
    choose **More info → Run anyway**.
-3. Follow the welcome guide, point at a Chinese word and press `Ctrl + Shift + D`.
+
+You only need one of the two. If you change from the installer to the Store, keep your words when the uninstaller asks,
+and the copy from the Store will use them.
 
 To hear the words you need a Chinese voice. If you have none, **Settings → Audio** opens the page of Windows that adds it.
 

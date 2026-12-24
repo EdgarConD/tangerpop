@@ -6,8 +6,10 @@ Diccionario de chino para Windows que reconoce la palabra bajo el cursor, en tex
 imágenes, y muestra su pinyin y su significado en un popup. Todo se procesa en el equipo; solo se
 conecta a internet para descargar los diccionarios que elijas ([privacidad](PRIVACY.md), en inglés).
 
-Es una versión beta. El instalador está en [Releases](https://github.com/EdgarConD/tangerpop/releases) y no necesita
-nada más; lo que sigue también explica cómo compilarla.
+Es una versión beta. Lo más fácil es instalarla desde la [Microsoft Store](https://apps.microsoft.com/detail/9nfwp971n70h),
+sin advertencias de Windows y con actualizaciones automáticas. También hay un instalador en
+[Releases](https://github.com/EdgarConD/tangerpop/releases), que recibe antes las versiones nuevas. Lo que sigue también
+explica cómo compilarla.
 
 El proyecto, sus carpetas y sus archivos conservan el nombre original, ChineseView.
 
